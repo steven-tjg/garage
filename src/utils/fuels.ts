@@ -1,0 +1,30 @@
+import type { FuelCategory, FuelType } from '../types/models';
+
+export const GASOLINE_FUELS: FuelType[] = [
+  'Pertalite (RON 90)',
+  'Pertamax (RON 92)',
+  'Pertamax Green (RON 95)',
+  'Pertamax Turbo (RON 98)',
+];
+
+export const DIESEL_FUELS: FuelType[] = [
+  'Solar (CN 48)',
+  'Dexlite (CN 51)',
+  'Pertamina Dex (CN 53)',
+];
+
+export function getFuelPresetsForCategory(category: FuelCategory): FuelType[] {
+  return category === 'diesel' ? DIESEL_FUELS : GASOLINE_FUELS;
+}
+
+export function inferFuelCategory(
+  fuelCategory?: FuelCategory,
+  defaultFuelType?: string
+): FuelCategory {
+  if (fuelCategory === 'diesel' || fuelCategory === 'gasoline') return fuelCategory;
+  const f = (defaultFuelType ?? '').toLowerCase();
+  if (f.includes('solar') || f.includes('dex') || f.includes('diesel') || f.includes('cn ')) {
+    return 'diesel';
+  }
+  return 'gasoline';
+}
