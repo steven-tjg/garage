@@ -15,7 +15,6 @@ import { HistoryPage } from '../pages/HistoryPage';
 import { SettingsPage } from '../pages/SettingsPage';
 
 function GarasiKuShell() {
-  const { user, loading, isConfigured, guestMode } = useAuth();
   const {
     repo,
     vehicles,
@@ -42,18 +41,6 @@ function GarasiKuShell() {
   const [quickLogCategory, setQuickLogCategory] = useState<LogCategory>('refuel');
   const [editingLog, setEditingLog] = useState<LogEntry | null>(null);
   const [openAddVehicle, setOpenAddVehicle] = useState(false);
-
-  if (loading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 text-sm font-medium text-slate-500">
-        Loading Garage...
-      </div>
-    );
-  }
-
-  if (isConfigured && !user && !guestMode) {
-    return <AuthPage />;
-  }
 
   const openQuickLog = (category: LogCategory = 'refuel') => {
     setEditingLog(null);
@@ -173,12 +160,32 @@ function GarasiKuShell() {
   );
 }
 
+function AuthGate() {
+  const { user, loading } = useAuth();
+
+  if (loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 text-sm font-medium text-slate-500">
+        Loading Garage...
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <AuthPage />;
+  }
+
+  return (
+    <VehicleDataProvider>
+      <GarasiKuShell />
+    </VehicleDataProvider>
+  );
+}
+
 export function App() {
   return (
     <AuthProvider>
-      <VehicleDataProvider>
-        <GarasiKuShell />
-      </VehicleDataProvider>
+      <AuthGate />
     </AuthProvider>
   );
 }

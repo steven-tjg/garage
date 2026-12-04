@@ -42,14 +42,14 @@ const DEFAULT_PREFS: UserPreferences = {
 const VehicleDataContext = createContext<VehicleDataContextValue | null>(null);
 
 export function VehicleDataProvider({ children }: { children: ReactNode }) {
-  const { user, isConfigured, guestMode } = useAuth();
+  const { user, isConfigured } = useAuth();
 
   const repo = useMemo<DataRepository>(() => {
-    if (isConfigured && user && db && !guestMode) {
+    if (isConfigured && user && db) {
       return createFirestoreRepository(db, user.uid);
     }
     return createLocalRepository();
-  }, [isConfigured, user, guestMode]);
+  }, [isConfigured, user]);
 
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [logs, setLogs] = useState<LogEntry[]>([]);

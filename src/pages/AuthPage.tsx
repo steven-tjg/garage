@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
-import { HardDrive } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
+import { useTheme } from '../hooks/useTheme';
 
 function GoogleIcon() {
   return (
@@ -26,8 +26,9 @@ function GoogleIcon() {
 }
 
 export function AuthPage() {
-  const { signInWithGoogle, signInWithEmail, signUpWithEmail, enterGuestMode, error, clearError } =
+  const { isConfigured, signInWithGoogle, signInWithEmail, signUpWithEmail, error, clearError } =
     useAuth();
+  useTheme('system');
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -71,6 +72,13 @@ export function AuthPage() {
           </p>
         </div>
 
+        {!isConfigured && (
+          <div className="rounded-xl bg-amber-500/12 border border-amber-500/30 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+            Firebase is not configured yet. Add your <code className="font-mono">VITE_FIREBASE_*</code>{' '}
+            environment variables to sign in.
+          </div>
+        )}
+
         {error && (
           <div className="rounded-xl bg-rose-500/12 border border-rose-500/30 px-3 py-2 text-xs text-rose-600 dark:text-rose-400">
             {error}
@@ -80,7 +88,7 @@ export function AuthPage() {
         <button
           type="button"
           onClick={handleGoogleSignIn}
-          disabled={submitting || googleSubmitting}
+          disabled={!isConfigured || submitting || googleSubmitting}
           className="w-full flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 py-2.5 text-sm font-bold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
         >
           <GoogleIcon />
@@ -120,28 +128,23 @@ export function AuthPage() {
           />
           <button
             type="submit"
-            disabled={submitting || googleSubmitting}
+            disabled={!isConfigured || submitting || googleSubmitting}
             className="w-full rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 py-2.5 text-sm font-bold text-white"
           >
             {submitting ? 'Please wait...' : mode === 'login' ? 'Sign In' : 'Create Account'}
           </button>
         </form>
 
-        <div className="flex items-center justify-between text-xs">
+        <div className="text-center text-xs">
           <button
             type="button"
-            onClick={() => setMode(mode === 'login' ? 'register' : 'login')}
+            onClick={() => {
+              clearError();
+              setMode(mode === 'login' ? 'register' : 'login');
+            }}
             className="font-semibold text-emerald-600 dark:text-emerald-400"
           >
             {mode === 'login' ? 'Create an account' : 'Already have an account?'}
-          </button>
-          <button
-            type="button"
-            onClick={enterGuestMode}
-            className="inline-flex items-center gap-1 font-semibold text-slate-500 dark:text-slate-400 hover:text-slate-800"
-          >
-            <HardDrive className="w-3.5 h-3.5" />
-            Local Mode
           </button>
         </div>
       </div>

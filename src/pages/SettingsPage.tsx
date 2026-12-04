@@ -42,7 +42,7 @@ export function SettingsPage({
   onReplaceAllData,
   onMergeData,
 }: SettingsPageProps) {
-  const { user, isConfigured, signOut, exitGuestMode } = useAuth();
+  const { user, signOut } = useAuth();
   const { canInstall, isStandalone, promptInstall } = usePwaInstall();
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -152,7 +152,7 @@ export function SettingsPage({
           </span>
         </div>
 
-        {syncMode === 'firebase' && user ? (
+        {user ? (
           <div className="flex items-center justify-between gap-2 pt-1">
             <div className="min-w-0">
               <p className="text-xs font-semibold text-slate-700 dark:text-slate-200 truncate">
@@ -171,24 +171,9 @@ export function SettingsPage({
               Sign Out
             </button>
           </div>
-        ) : isConfigured ? (
-          <div className="space-y-2">
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              You are currently saving locally in IndexedDB. Sign in to sync across devices.
-            </p>
-            <button
-              type="button"
-              onClick={exitGuestMode}
-              className="w-full rounded-xl bg-emerald-600 py-2 text-xs font-bold text-white"
-            >
-              Sign In with Firebase
-            </button>
-          </div>
         ) : (
           <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-            Running in offline-first IndexedDB Local Mode. To enable Firebase Auth + Firestore
-            sync, add your <code className="font-mono">VITE_FIREBASE_*</code> keys to{' '}
-            <code className="font-mono">.env.local</code> or GitHub Repository Secrets.
+            Running in offline-first IndexedDB Local Mode.
           </p>
         )}
       </div>

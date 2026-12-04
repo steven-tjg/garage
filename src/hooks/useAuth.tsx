@@ -19,21 +19,18 @@ import {
 } from 'firebase/auth';
 import { auth, googleProvider, isFirebaseConfigured } from '../config/firebase';
 
-const GUEST_KEY = 'garasiku_guest_mode';
+const LEGACY_GUEST_KEY = 'garasiku_guest_mode';
 
 interface AuthContextValue {
   user: User | null;
   loading: boolean;
   isConfigured: boolean;
-  guestMode: boolean;
   error: string | null;
   clearError: () => void;
   signInWithGoogle: () => Promise<void>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
   signUpWithEmail: (email: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
-  enterGuestMode: () => void;
-  exitGuestMode: () => void;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -41,34 +38,20 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState<boolean>(isFirebaseConfigured);
-  const [guestMode, setGuestMode] = useState<boolean>(() => {
-    if (!isFirebaseConfigured) return true;
-    return localStorage.getItem(GUEST_KEY) === 'true';
-  });
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    localStorage.removeItem(LEGACY_GUEST_KEY);
     if (!isFirebaseConfigured || !auth) {
       setLoading(false);
       return;
     }
-    getRedirectResult(auth)
-      .then((result) => {
-        if (result?.user) {
-          localStorage.removeItem(GUEST_KEY);
-          setGuestMode(false);
-        }
-      })
-      .catch((err) => {
-        setError(err instanceof Error ? err.message : 'Google sign-in failed.');
-      });
+    getRedirectResult(auth).catch((err) => {
+      setError(err instanceof Error ? err.message : 'Google sign-in failed.');
+    });
 
     const unsub = onAuthStateChanged(auth, (nextUser) => {
       setUser(nextUser);
-      if (nextUser) {
-        localStorage.removeItem(GUEST_KEY);
-        setGuestMode(false);
-      }
       setLoading(false);
     });
     return unsub;
@@ -84,8 +67,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setError(null);
     try {
       await signInWithPopup(auth, googleProvider);
-      localStorage.removeItem(GUEST_KEY);
-      setGuestMode(false);
     } catch (err) {
       const code = (err as Partial<AuthError> | null)?.code;
       if (
@@ -117,8 +98,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setError(null);
     try {
       await signInWithEmailAndPassword(auth, email.trim(), password);
-      localStorage.removeItem(GUEST_KEY);
-      setGuestMode(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Email sign-in failed.');
     }
@@ -132,8 +111,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setError(null);
     try {
       await createUserWithEmailAndPassword(auth, email.trim(), password);
-      localStorage.removeItem(GUEST_KEY);
-      setGuestMode(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Registration failed.');
     }
@@ -144,20 +121,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (auth && user) {
       await firebaseSignOut(auth);
     }
-    localStorage.removeItem(GUEST_KEY);
-    setGuestMode(!isFirebaseConfigured);
   }, [user]);
-
-  const enterGuestMode = useCallback(() => {
-    localStorage.setItem(GUEST_KEY, 'true');
-    setGuestMode(true);
-    setError(null);
-  }, []);
-
-  const exitGuestMode = useCallback(() => {
-    localStorage.removeItem(GUEST_KEY);
-    setGuestMode(false);
-  }, []);
 
   return (
     <AuthContext.Provider
@@ -165,15 +129,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         user,
         loading,
         isConfigured: isFirebaseConfigured,
-        guestMode,
         error,
         clearError,
         signInWithGoogle,
         signInWithEmail,
         signUpWithEmail,
         signOut,
-        enterGuestMode,
-        exitGuestMode,
       }}
     >
       {children}
