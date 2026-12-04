@@ -8,10 +8,13 @@ import {
 } from 'react';
 import {
   createUserWithEmailAndPassword,
+  getRedirectResult,
   onAuthStateChanged,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut as firebaseSignOut,
+  type AuthError,
   type User,
 } from 'firebase/auth';
 import { auth, googleProvider, isFirebaseConfigured } from '../config/firebase';
@@ -49,8 +52,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setLoading(false);
       return;
     }
+    getRedirectResult(auth)
+      .then((result) => {
+        if (result?.user) {
+          localStorage.removeItem(GUEST_KEY);
+          setGuestMode(false);
+        }
+      })
+      .catch((err) => {
+        setError(err instanceof Error ? err.message : 'Google sign-in failed.');
+      });
+
     const unsub = onAuthStateChanged(auth, (nextUser) => {
       setUser(nextUser);
+      if (nextUser) {
+        localStorage.removeItem(GUEST_KEY);
+        setGuestMode(false);
+      }
       setLoading(false);
     });
     return unsub;
@@ -69,6 +87,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       localStorage.removeItem(GUEST_KEY);
       setGuestMode(false);
     } catch (err) {
+      const code = (err as Partial<AuthError> | null)?.code;
+      if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment'
+      ) {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+        } catch (redirectErr) {
+          setError(
+            redirectErr instanceof Error ? redirectErr.message : 'Google redirect sign-in failed.'
+          );
+        }
+        return;
+      }
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setError('Google sign-in was cancelled.');
+        return;
+      }
       setError(err instanceof Error ? err.message : 'Google sign-in failed.');
     }
   }, []);
