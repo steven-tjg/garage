@@ -1,7 +1,9 @@
-import { useState, type FormEvent } from 'react';
-import { Bell } from 'lucide-react';
+import { useMemo, useState, type FormEvent } from 'react';
+import { AlertTriangle, Bell } from 'lucide-react';
 import type { LogEntry, TireDetails, TireServiceType, Vehicle } from '../../types/models';
+import { getLastLogByCategory } from '../../utils/calculations';
 import { addDaysToDateStr, toLocalDateTimeInputValue } from '../../utils/format';
+import { validateOdometerReading } from '../../utils/validation';
 import { CurrencyInput } from '../common/CurrencyInput';
 import { ReceiptUploader } from '../common/ReceiptUploader';
 
@@ -15,34 +17,47 @@ const TIRE_SERVICES: TireServiceType[] = [
 
 interface TireNitrogenFormProps {
   vehicle: Vehicle;
+  logs: LogEntry[];
   editingLog?: LogEntry | null;
+  prefillLog?: LogEntry | null;
   onSave: (log: LogEntry) => Promise<void>;
   onCancel: () => void;
 }
 
 export function TireNitrogenForm({
   vehicle,
+  logs,
   editingLog,
+  prefillLog,
   onSave,
   onCancel,
 }: TireNitrogenFormProps) {
-  const existing = editingLog?.category === 'tire' ? (editingLog.details as TireDetails) : null;
+  const lastTireLog = useMemo(
+    () => getLastLogByCategory(logs, vehicle.id, 'tire'),
+    [logs, vehicle.id]
+  );
+  const sourceLog =
+    editingLog ?? (prefillLog?.category === 'tire' ? prefillLog : null);
+  const smartSeed =
+    (sourceLog?.details as TireDetails | undefined) ??
+    (lastTireLog?.details as TireDetails | undefined) ??
+    null;
 
   const [date, setDate] = useState(editingLog?.date ?? toLocalDateTimeInputValue());
   const [odometer, setOdometer] = useState<number>(
     editingLog?.odometer ?? vehicle.currentOdometer
   );
   const [serviceType, setServiceType] = useState<TireServiceType>(
-    existing?.serviceType ?? 'Nitrogen Refill'
+    smartSeed?.serviceType ?? 'Nitrogen Refill'
   );
   const [frontPsi, setFrontPsi] = useState<string>(
-    existing?.frontPsi ? String(existing.frontPsi) : vehicle.type === 'car' ? '33' : '29'
+    smartSeed?.frontPsi ? String(smartSeed.frontPsi) : vehicle.type === 'car' ? '33' : '29'
   );
   const [rearPsi, setRearPsi] = useState<string>(
-    existing?.rearPsi ? String(existing.rearPsi) : vehicle.type === 'car' ? '35' : '33'
+    smartSeed?.rearPsi ? String(smartSeed.rearPsi) : vehicle.type === 'car' ? '35' : '33'
   );
-  const [totalCost, setTotalCost] = useState<number>(editingLog?.totalCost ?? 0);
-  const [notes, setNotes] = useState(editingLog?.notes ?? '');
+  const [totalCost, setTotalCost] = useState<number>(sourceLog?.totalCost ?? 0);
+  const [notes, setNotes] = useState(sourceLog?.notes ?? '');
   const [receiptPhotoDataUrl, setReceiptPhotoDataUrl] = useState<string | undefined>(
     editingLog?.receiptPhotoDataUrl
   );
@@ -53,10 +68,17 @@ export function TireNitrogenForm({
   const [nextDate, setNextDate] = useState<string>(
     editingLog?.reminder?.nextDate ?? addDaysToDateStr(date, 30)
   );
+  const [reminderDateTouched, setReminderDateTouched] = useState(Boolean(editingLog));
+  const [confirmOdometerOverride, setConfirmOdometerOverride] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  const odoValidation = editingLog
+    ? { hasWarning: false }
+    : validateOdometerReading(odometer, vehicle.currentOdometer, 'vehicle odometer');
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (odoValidation.hasWarning && !confirmOdometerOverride) return;
     setSaving(true);
     try {
       const now = new Date().toISOString();
@@ -162,12 +184,33 @@ export function TireNitrogenForm({
             inputMode="numeric"
             min={0}
             value={odometer}
-            onChange={(e) => setOdometer(Number(e.target.value) || 0)}
+            onChange={(e) => {
+              setOdometer(Number(e.target.value) || 0);
+              setConfirmOdometerOverride(false);
+            }}
             required
             className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm font-semibold text-slate-900 dark:text-slate-100"
           />
         </div>
       </div>
+
+      {odoValidation.hasWarning && (
+        <div className="rounded-xl bg-amber-500/12 border border-amber-500/30 p-3 text-xs text-amber-800 dark:text-amber-200 space-y-2">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+            <span>{odoValidation.warningMessage}</span>
+          </div>
+          <label className="flex items-center gap-2 font-semibold cursor-pointer">
+            <input
+              type="checkbox"
+              checked={confirmOdometerOverride}
+              onChange={(e) => setConfirmOdometerOverride(e.target.checked)}
+              className="accent-amber-600"
+            />
+            Confirm past odometer reading
+          </label>
+        </div>
+      )}
 
       <div className="rounded-xl border border-sky-500/25 bg-sky-500/8 p-3 space-y-2">
         <label className="flex items-center justify-between cursor-pointer">
@@ -188,7 +231,10 @@ export function TireNitrogenForm({
               <button
                 key={days}
                 type="button"
-                onClick={() => setNextDate(addDaysToDateStr(date, days))}
+                onClick={() => {
+                  setNextDate(addDaysToDateStr(date, days));
+                  setReminderDateTouched(true);
+                }}
                 className="rounded-lg bg-white dark:bg-slate-900 border border-sky-500/30 px-2.5 py-1 text-[11px] font-semibold text-sky-700 dark:text-sky-300"
               >
                 +{days}d
@@ -197,7 +243,10 @@ export function TireNitrogenForm({
             <input
               type="date"
               value={nextDate}
-              onChange={(e) => setNextDate(e.target.value)}
+              onChange={(e) => {
+                setNextDate(e.target.value);
+                setReminderDateTouched(true);
+              }}
               className="flex-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs text-slate-900 dark:text-slate-100"
             />
           </div>
@@ -211,7 +260,13 @@ export function TireNitrogenForm({
         <input
           type="datetime-local"
           value={date}
-          onChange={(e) => setDate(e.target.value)}
+          onChange={(e) => {
+            const nextVal = e.target.value;
+            setDate(nextVal);
+            if (!reminderDateTouched) {
+              setNextDate(addDaysToDateStr(nextVal, 30));
+            }
+          }}
           required
           className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
         />
@@ -242,7 +297,7 @@ export function TireNitrogenForm({
         </button>
         <button
           type="submit"
-          disabled={saving}
+          disabled={saving || (odoValidation.hasWarning && !confirmOdometerOverride)}
           className="flex-[2] rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-50 py-3 text-sm font-bold text-white shadow-md shadow-sky-600/20"
         >
           {saving ? 'Saving...' : editingLog ? 'Update Tire Log' : 'Save Tire / N2 Log'}

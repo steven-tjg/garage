@@ -4,7 +4,7 @@ An offline-first, mobile-first Progressive Web App for tracking fuel consumption
 
 ## Features
 
-- **Offline-first PWA:** Works offline at gas stations and workshops via Workbox service worker (`vite-plugin-pwa`) and Firestore `persistentLocalCache` (or local IndexedDB guest mode via Dexie).
+- **Offline-first PWA:** Works offline at gas stations and workshops via Workbox service worker (`vite-plugin-pwa`) and Firestore `persistentLocalCache` after signing in.
 - **Currency & Units:** Indonesian Rupiah (`Rp 150.000`) and Metric (`km`, `L`, `km/L`, `L/km`, `PSI`).
 - **Quick Logging (<15s):** Prominent floating `+` button for **Refuel**, **Oil Change**, **Tire & Nitrogen**, **Battery Replacement**, and **Regular Service**.
 - **Auto-Calculations & Validation:** Bi-directional `Price/L ↔ Total Paid ↔ Liters`, `km/L`, `L/km`, `IDR/km`, and odometer regression warnings.
@@ -17,7 +17,7 @@ An offline-first, mobile-first Progressive Web App for tracking fuel consumption
 
 - **Frontend:** React 19, TypeScript, Vite 6, Tailwind CSS v4, Lucide Icons
 - **Local Storage / Offline:** Dexie (IndexedDB), `vite-plugin-pwa` (Workbox)
-- **Cloud Sync (Optional):** Firebase Auth (Google & Email/Password) & Cloud Firestore
+- **Cloud Sync & Auth:** Firebase Auth (Google & Email/Password, required on first load) & Cloud Firestore with persistent offline cache
 - **Testing:** Vitest
 
 ## Local Development
@@ -44,7 +44,7 @@ npm run dev
 
 ## Environment Variables
 
-Copy `.env.example` to `.env.local` for local Firebase configuration (optional — without it, the app runs in local IndexedDB guest mode):
+Copy `.env.example` to `.env.local` and configure your Firebase project credentials (authentication is required on first load):
 
 | Variable | Description |
 | --- | --- |
@@ -56,7 +56,7 @@ Copy `.env.example` to `.env.local` for local Firebase configuration (optional �
 | `VITE_FIREBASE_APP_ID` | Firebase Web App ID |
 | `VITE_BASE_PATH` | Optional base path for subpath hosting (defaults to `./`) |
 
-## Firebase Setup (Optional for Cloud Sync)
+## Firebase Setup
 
 1. Create a Firebase project at [console.firebase.google.com](https://console.firebase.google.com).
 2. Enable **Authentication** (Google and/or Email/Password) and **Cloud Firestore**.

@@ -121,6 +121,7 @@ export interface UserPreferences {
   theme: ThemeMode;
   activeVehicleId: string | null;
   sampleDataEnabled: boolean;
+  lastBackupAt?: string;
 }
 
 export type ReminderStatus = 'ok' | 'due_soon' | 'overdue';

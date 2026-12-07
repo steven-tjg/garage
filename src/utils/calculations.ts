@@ -1,8 +1,12 @@
 import type {
+  BatteryDetails,
   ComputedReminder,
+  LogCategory,
   LogEntry,
+  OilChangeDetails,
   RefuelDetails,
   ReminderStatus,
+  ServiceDetails,
   Vehicle,
 } from '../types/models';
 
@@ -303,4 +307,224 @@ export function computeVehicleReminders(
 
   const rank: Record<ReminderStatus, number> = { overdue: 0, due_soon: 1, ok: 2 };
   return reminders.sort((a, b) => rank[a.status] - rank[b.status]);
+}
+
+export interface FullToFullPoint {
+  id: string;
+  log: LogEntry;
+  date: string;
+  fuelType: string;
+  pricePerLiter: number;
+  liters: number;
+  totalCost: number;
+  distanceDriven: number;
+  kmPerLiter: number;
+  litersPerKm: number;
+  costPerKm: number;
+  aggregatedCount: number;
+  isEstimate: boolean;
+}
+
+export function computeFullToFullRefuelSeries(refuelLogs: LogEntry[]): FullToFullPoint[] {
+  const byVehicle = new Map<string, LogEntry[]>();
+  for (const log of refuelLogs) {
+    if (log.category !== 'refuel') continue;
+    const list = byVehicle.get(log.vehicleId) ?? [];
+    list.push(log);
+    byVehicle.set(log.vehicleId, list);
+  }
+
+  const results: FullToFullPoint[] = [];
+
+  for (const vehicleRefuels of byVehicle.values()) {
+    const sorted = vehicleRefuels
+      .slice()
+      .sort((a, b) => a.date.localeCompare(b.date) || a.odometer - b.odometer);
+
+    const vehiclePoints: FullToFullPoint[] = [];
+    let lastFullOdometer: number | null = null;
+    let pendingLiters = 0;
+    let pendingCost = 0;
+    let pendingCount = 0;
+    let pendingStartOdometer: number | null = null;
+
+    for (const log of sorted) {
+      const d = log.details as RefuelDetails;
+      const isFull = d.isFullTank !== false;
+
+      if (!isFull) {
+        if (pendingCount === 0 && d.previousOdometer > 0) {
+          pendingStartOdometer = d.previousOdometer;
+        }
+        pendingLiters += d.liters || 0;
+        pendingCost += log.totalCost || 0;
+        pendingCount += 1;
+        continue;
+      }
+
+      const startOdo =
+        pendingCount > 0
+          ? (lastFullOdometer ?? pendingStartOdometer ?? d.previousOdometer)
+          : d.previousOdometer > 0
+            ? d.previousOdometer
+            : (lastFullOdometer ?? 0);
+
+      const combinedLiters = Number((pendingLiters + (d.liters || 0)).toFixed(2));
+      const combinedCost = pendingCost + (log.totalCost || 0);
+      const distance = startOdo > 0 ? log.odometer - startOdo : 0;
+
+      if (distance > 0 && combinedLiters > 0) {
+        vehiclePoints.push({
+          id: log.id,
+          log,
+          date: log.date,
+          fuelType: d.fuelType,
+          pricePerLiter: d.pricePerLiter,
+          liters: combinedLiters,
+          totalCost: combinedCost,
+          distanceDriven: distance,
+          kmPerLiter: Number((distance / combinedLiters).toFixed(2)),
+          litersPerKm: Number((combinedLiters / distance).toFixed(4)),
+          costPerKm: combinedCost > 0 ? Math.round(combinedCost / distance) : 0,
+          aggregatedCount: pendingCount + 1,
+          isEstimate: false,
+        });
+      }
+
+      lastFullOdometer = log.odometer;
+      pendingLiters = 0;
+      pendingCost = 0;
+      pendingCount = 0;
+      pendingStartOdometer = null;
+    }
+
+    // Fallback when a vehicle has only partial fills and no full-tank data yet
+    if (vehiclePoints.length === 0) {
+      for (const log of sorted) {
+        const d = log.details as RefuelDetails;
+        if (d.distanceDriven && d.distanceDriven > 0 && d.liters > 0 && d.kmPerLiter) {
+          vehiclePoints.push({
+            id: log.id,
+            log,
+            date: log.date,
+            fuelType: d.fuelType,
+            pricePerLiter: d.pricePerLiter,
+            liters: d.liters,
+            totalCost: log.totalCost,
+            distanceDriven: d.distanceDriven,
+            kmPerLiter: d.kmPerLiter,
+            litersPerKm: d.litersPerKm ?? Number((d.liters / d.distanceDriven).toFixed(4)),
+            costPerKm: d.costPerKm ?? Math.round(log.totalCost / d.distanceDriven),
+            aggregatedCount: 1,
+            isEstimate: true,
+          });
+        }
+      }
+    }
+
+    results.push(...vehiclePoints);
+  }
+
+  return results.sort((a, b) => a.date.localeCompare(b.date) || a.log.odometer - b.log.odometer);
+}
+
+export function reconcileVehicleOdometer(
+  vehicle: Vehicle,
+  previousLog: LogEntry | null,
+  nextLog: LogEntry | null,
+  allVehicleLogs: LogEntry[]
+): number | null {
+  // New log created
+  if (!previousLog && nextLog) {
+    return nextLog.odometer > vehicle.currentOdometer ? nextLog.odometer : null;
+  }
+
+  const otherLogs = allVehicleLogs.filter(
+    (l) => l.vehicleId === vehicle.id && l.id !== previousLog?.id && l.id !== nextLog?.id
+  );
+
+  // Log edited
+  if (previousLog && nextLog) {
+    if (nextLog.odometer > vehicle.currentOdometer) {
+      return nextLog.odometer;
+    }
+    if (previousLog.odometer === vehicle.currentOdometer && nextLog.odometer < previousLog.odometer) {
+      const maxRemaining = otherLogs.reduce((m, l) => Math.max(m, l.odometer), nextLog.odometer);
+      return maxRemaining !== vehicle.currentOdometer ? maxRemaining : null;
+    }
+    return null;
+  }
+
+  // Log deleted
+  if (previousLog && !nextLog) {
+    if (previousLog.odometer === vehicle.currentOdometer && otherLogs.length > 0) {
+      const maxRemaining = otherLogs.reduce((m, l) => Math.max(m, l.odometer), 0);
+      return maxRemaining !== vehicle.currentOdometer ? maxRemaining : null;
+    }
+    return null;
+  }
+
+  return null;
+}
+
+export function getLastLogByCategory(
+  logs: LogEntry[],
+  vehicleId: string,
+  category: LogCategory
+): LogEntry | undefined {
+  return logs
+    .filter((l) => l.vehicleId === vehicleId && l.category === category)
+    .sort((a, b) => b.date.localeCompare(a.date) || b.odometer - a.odometer)[0];
+}
+
+export function getRecentWorkshops(logs: LogEntry[], vehicleId?: string, limit = 6): string[] {
+  const seen = new Set<string>();
+  const sorted = logs
+    .filter((l) => (!vehicleId || l.vehicleId === vehicleId) && (l.category === 'oil' || l.category === 'battery' || l.category === 'service'))
+    .sort((a, b) => b.date.localeCompare(a.date));
+
+  for (const log of sorted) {
+    const ws = (log.details as OilChangeDetails | BatteryDetails | ServiceDetails).workshopName?.trim();
+    if (ws) {
+      seen.add(ws);
+      if (seen.size >= limit) break;
+    }
+  }
+  return Array.from(seen);
+}
+
+export function getRecentGasStations(logs: LogEntry[], vehicleId?: string, limit = 6): string[] {
+  const seen = new Set<string>();
+  const sorted = logs
+    .filter((l) => (!vehicleId || l.vehicleId === vehicleId) && l.category === 'refuel')
+    .sort((a, b) => b.date.localeCompare(a.date));
+
+  for (const log of sorted) {
+    const note = log.notes?.trim();
+    if (note && note.length <= 40) {
+      seen.add(note);
+      if (seen.size >= limit) break;
+    }
+  }
+  return Array.from(seen);
+}
+
+export function getRecentCustomFuels(
+  logs: LogEntry[],
+  vehicleId: string,
+  presets: string[]
+): string[] {
+  const presetSet = new Set(presets);
+  const seen = new Set<string>();
+  const sorted = logs
+    .filter((l) => l.vehicleId === vehicleId && l.category === 'refuel')
+    .sort((a, b) => b.date.localeCompare(a.date));
+
+  for (const log of sorted) {
+    const ft = (log.details as RefuelDetails).fuelType?.trim();
+    if (ft && !presetSet.has(ft)) {
+      seen.add(ft);
+    }
+  }
+  return Array.from(seen);
 }

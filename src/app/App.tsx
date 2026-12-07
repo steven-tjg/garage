@@ -1,8 +1,11 @@
 import { useState } from 'react';
 import { AuthProvider, useAuth } from '../hooks/useAuth';
 import { useTheme } from '../hooks/useTheme';
+import { ToastProvider, useToast } from '../hooks/useToast';
 import { VehicleDataProvider, useVehicleData } from '../hooks/useVehicleData';
-import type { LogCategory, LogEntry } from '../types/models';
+import type { LogCategory, LogEntry, Vehicle } from '../types/models';
+import { CATEGORY_META } from '../components/common/CategoryBadge';
+import { ToastContainer } from '../components/common/ToastContainer';
 import { BottomNav, type AppTab } from '../components/layout/BottomNav';
 import { MobileShell } from '../components/layout/MobileShell';
 import { VehicleSwitcher } from '../components/layout/VehicleSwitcher';
@@ -32,6 +35,7 @@ function GarasiKuShell() {
     replaceAllData,
     mergeData,
   } = useVehicleData();
+  const { showToast } = useToast();
 
   useTheme(preferences.theme);
 
@@ -40,18 +44,70 @@ function GarasiKuShell() {
   const [quickLogOpen, setQuickLogOpen] = useState(false);
   const [quickLogCategory, setQuickLogCategory] = useState<LogCategory>('refuel');
   const [editingLog, setEditingLog] = useState<LogEntry | null>(null);
+  const [prefillLog, setPrefillLog] = useState<LogEntry | null>(null);
   const [openAddVehicle, setOpenAddVehicle] = useState(false);
 
   const openQuickLog = (category: LogCategory = 'refuel') => {
     setEditingLog(null);
+    setPrefillLog(null);
     setQuickLogCategory(category);
     setQuickLogOpen(true);
   };
 
   const handleEditLog = (log: LogEntry) => {
     setEditingLog(log);
+    setPrefillLog(null);
     setQuickLogCategory(log.category);
     setQuickLogOpen(true);
+  };
+
+  const handleDuplicateLog = (log: LogEntry) => {
+    setEditingLog(null);
+    setPrefillLog(log);
+    setQuickLogCategory(log.category);
+    setQuickLogOpen(true);
+  };
+
+  const handleSaveLogWithToast = async (log: LogEntry) => {
+    const isUpdate = logs.some((l) => l.id === log.id);
+    await saveLog(log);
+    showToast({
+      message: isUpdate
+        ? `${CATEGORY_META[log.category].label} updated`
+        : `${CATEGORY_META[log.category].label} saved`,
+    });
+  };
+
+  const handleDeleteLogWithUndo = async (id: string) => {
+    const removed = await deleteLog(id);
+    if (removed) {
+      showToast({
+        message: `${CATEGORY_META[removed.category].label} deleted`,
+        variant: 'info',
+        actionLabel: 'Undo',
+        onAction: async () => {
+          await saveLog(removed);
+          showToast({ message: 'Log entry restored' });
+        },
+      });
+    }
+  };
+
+  const handleSaveVehicleWithToast = async (vehicle: Vehicle) => {
+    const isUpdate = vehicles.some((v) => v.id === vehicle.id);
+    await saveVehicle(vehicle);
+    showToast({
+      message: isUpdate ? `${vehicle.name} updated` : `${vehicle.name} added to garage`,
+    });
+  };
+
+  const handleDeleteVehicleWithToast = async (id: string) => {
+    const target = vehicles.find((v) => v.id === id);
+    await deleteVehicle(id);
+    showToast({
+      message: target ? `${target.name} removed` : 'Vehicle removed',
+      variant: 'info',
+    });
   };
 
   const handleOpenAddVehicle = () => {
@@ -107,6 +163,13 @@ function GarasiKuShell() {
             activeVehicle={activeVehicle}
             logs={logs}
             onQuickLogCategory={openQuickLog}
+            onSelectVehicle={(id) => {
+              void setActiveVehicleId(id);
+            }}
+            onSaveVehicle={handleSaveVehicleWithToast}
+            onSaveLog={saveLog}
+            onEditLog={handleEditLog}
+            onOpenHistory={() => setActiveTab('history')}
             onOpenGarage={() => setActiveTab('garage')}
             onOpenSettings={() => setSettingsOpen(true)}
             onLoadSampleData={() => toggleSampleData(true)}
@@ -117,7 +180,8 @@ function GarasiKuShell() {
             logs={logs}
             activeVehicleId={activeVehicle?.id ?? null}
             onEditLog={handleEditLog}
-            onDeleteLog={deleteLog}
+            onDuplicateLog={handleDuplicateLog}
+            onDeleteLog={handleDeleteLogWithUndo}
           />
         ) : activeTab === 'analytics' ? (
           <AnalyticsPage
@@ -132,8 +196,8 @@ function GarasiKuShell() {
             onSelectVehicle={(id) => {
               void setActiveVehicleId(id);
             }}
-            onSaveVehicle={saveVehicle}
-            onDeleteVehicle={deleteVehicle}
+            onSaveVehicle={handleSaveVehicleWithToast}
+            onDeleteVehicle={handleDeleteVehicleWithToast}
             onOpenSettings={() => setSettingsOpen(true)}
             openCreateInitially={openAddVehicle}
             onResetCreateInitially={() => setOpenAddVehicle(false)}
@@ -142,20 +206,24 @@ function GarasiKuShell() {
       </MobileShell>
 
       <QuickLogSheet
-        key={`${quickLogOpen}-${editingLog?.id ?? quickLogCategory}`}
+        key={`${quickLogOpen}-${editingLog?.id ?? prefillLog?.id ?? quickLogCategory}`}
         open={quickLogOpen}
         vehicles={vehicles}
         activeVehicle={activeVehicle}
         logs={logs}
         editingLog={editingLog}
+        prefillLog={prefillLog}
         initialCategory={quickLogCategory}
         onClose={() => {
           setQuickLogOpen(false);
           setEditingLog(null);
+          setPrefillLog(null);
         }}
-        onSaveLog={saveLog}
+        onSaveLog={handleSaveLogWithToast}
         onAddVehicleFirst={handleOpenAddVehicle}
       />
+
+      <ToastContainer />
     </>
   );
 }
@@ -184,8 +252,10 @@ function AuthGate() {
 
 export function App() {
   return (
-    <AuthProvider>
-      <AuthGate />
-    </AuthProvider>
+    <ToastProvider>
+      <AuthProvider>
+        <AuthGate />
+      </AuthProvider>
+    </ToastProvider>
   );
 }

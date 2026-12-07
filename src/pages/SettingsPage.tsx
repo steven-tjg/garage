@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Cloud,
   Download,
+  FileSpreadsheet,
   LogOut,
   Moon,
   Smartphone,
@@ -12,8 +13,11 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { usePwaInstall } from '../hooks/usePwaInstall';
+import { useToast } from '../hooks/useToast';
 import { downloadBackupFile, parseBackupJson } from '../services/backup';
+import { downloadLogsCsv } from '../services/exportCsv';
 import type { BackupPayload, LogEntry, ThemeMode, UserPreferences, Vehicle } from '../types/models';
+import { formatRelativeDaysAgo } from '../utils/format';
 
 interface SettingsPageProps {
   vehicles: Vehicle[];
@@ -44,6 +48,7 @@ export function SettingsPage({
 }: SettingsPageProps) {
   const { user, signOut } = useAuth();
   const { canInstall, isStandalone, promptInstall } = usePwaInstall();
+  const { showToast } = useToast();
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [pendingBackup, setPendingBackup] = useState<BackupPayload | null>(null);
@@ -238,15 +243,20 @@ export function SettingsPage({
         </button>
       </div>
 
-      {/* JSON Backup Export / Import */}
+      {/* JSON Backup Export / Import & CSV Export */}
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
-        <div>
-          <p className="text-sm font-bold text-slate-900 dark:text-slate-100">
-            JSON Backup & Restore
-          </p>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Export {vehicles.length} vehicles and {logs.length} logs to a portable JSON file.
-          </p>
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <p className="text-sm font-bold text-slate-900 dark:text-slate-100">
+              Backup, Restore & CSV Export
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              {vehicles.length} vehicles • {logs.length} logs
+            </p>
+          </div>
+          <span className="rounded-full bg-slate-100 dark:bg-slate-800 px-2.5 py-0.5 text-[10px] font-semibold text-slate-600 dark:text-slate-300 shrink-0">
+            Last backup: {formatRelativeDaysAgo(preferences.lastBackupAt)}
+          </span>
         </div>
 
         <input
@@ -260,7 +270,11 @@ export function SettingsPage({
         <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
-            onClick={() => downloadBackupFile(vehicles, logs, preferences)}
+            onClick={() => {
+              downloadBackupFile(vehicles, logs, preferences);
+              void onUpdatePreferences({ lastBackupAt: new Date().toISOString() });
+              showToast({ message: 'JSON backup exported' });
+            }}
             className="flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 dark:bg-slate-800 py-2.5 text-xs font-bold text-white"
           >
             <Download className="w-4 h-4" />
@@ -275,6 +289,19 @@ export function SettingsPage({
             Import JSON
           </button>
         </div>
+
+        <button
+          type="button"
+          disabled={logs.length === 0}
+          onClick={() => {
+            downloadLogsCsv(vehicles, logs, 'garage-all-logs');
+            showToast({ message: `Exported ${logs.length} logs to CSV` });
+          }}
+          className="w-full flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 disabled:opacity-50 py-2.5 text-xs font-bold text-slate-700 dark:text-slate-200 hover:border-emerald-500/50"
+        >
+          <FileSpreadsheet className="w-4 h-4 text-emerald-500" />
+          Export All Logs as CSV (Excel / Sheets)
+        </button>
 
         {pendingBackup && (
           <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 space-y-2">

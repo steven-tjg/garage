@@ -6,8 +6,14 @@ import {
   computeRefuelValues,
   getLatestFuelPrice,
   getLatestRefuelOdometer,
+  getRecentCustomFuels,
+  getRecentGasStations,
 } from '../../utils/calculations';
-import { getFuelPresetsForCategory, inferFuelCategory } from '../../utils/fuels';
+import {
+  getCustomFuelSuggestions,
+  getFuelPresetsForCategory,
+  inferFuelCategory,
+} from '../../utils/fuels';
 import {
   formatCostPerKm,
   formatKmPerLiter,
@@ -19,16 +25,28 @@ import { validateOdometerReading } from '../../utils/validation';
 import { CurrencyInput } from '../common/CurrencyInput';
 import { ReceiptUploader } from '../common/ReceiptUploader';
 
+const CAR_AMOUNT_PRESETS = [50000, 100000, 150000, 200000, 300000];
+const BIKE_AMOUNT_PRESETS = [20000, 30000, 50000, 75000, 100000];
+
 interface RefuelFormProps {
   vehicle: Vehicle;
   logs: LogEntry[];
   editingLog?: LogEntry | null;
+  prefillLog?: LogEntry | null;
   onSave: (log: LogEntry) => Promise<void>;
   onCancel: () => void;
 }
 
-export function RefuelForm({ vehicle, logs, editingLog, onSave, onCancel }: RefuelFormProps) {
-  const existing = editingLog?.category === 'refuel' ? (editingLog.details as RefuelDetails) : null;
+export function RefuelForm({
+  vehicle,
+  logs,
+  editingLog,
+  prefillLog,
+  onSave,
+  onCancel,
+}: RefuelFormProps) {
+  const sourceLog = editingLog ?? (prefillLog?.category === 'refuel' ? prefillLog : null);
+  const existing = sourceLog?.category === 'refuel' ? (sourceLog.details as RefuelDetails) : null;
   const vehicleFuelCategory = inferFuelCategory(vehicle.fuelCategory, vehicle.defaultFuelType);
   const fuelPresets = getFuelPresetsForCategory(vehicleFuelCategory);
 
@@ -43,19 +61,27 @@ export function RefuelForm({ vehicle, logs, editingLog, onSave, onCancel }: Refu
   const [pricePerLiter, setPricePerLiter] = useState<number>(
     existing?.pricePerLiter ?? getLatestFuelPrice(logs, vehicle.id, initialFuelType)
   );
-  const [totalPaid, setTotalPaid] = useState<number>(editingLog?.totalCost ?? 0);
+  const [totalPaid, setTotalPaid] = useState<number>(sourceLog?.totalCost ?? 0);
   const [litersStr, setLitersStr] = useState<string>(
     existing?.liters ? String(existing.liters) : ''
   );
 
-  const [previousOdometer, setPreviousOdometer] = useState<number>(
-    existing?.previousOdometer ?? getLatestRefuelOdometer(logs, vehicle.id, vehicle.currentOdometer)
-  );
+  const initialPrevOdo =
+    editingLog && existing
+      ? existing.previousOdometer
+      : getLatestRefuelOdometer(logs, vehicle.id, vehicle.currentOdometer);
+  const [previousOdometer, setPreviousOdometer] = useState<number>(initialPrevOdo);
   const [currentOdometer, setCurrentOdometer] = useState<number>(
     editingLog?.odometer ?? vehicle.currentOdometer
   );
+  const [odoInputMode, setOdoInputMode] = useState<'odometer' | 'trip'>('odometer');
+  const [tripKmStr, setTripKmStr] = useState<string>(() => {
+    const diff = (editingLog?.odometer ?? vehicle.currentOdometer) - initialPrevOdo;
+    return diff > 0 ? String(diff) : '';
+  });
+
   const [isFullTank, setIsFullTank] = useState<boolean>(existing?.isFullTank ?? true);
-  const [notes, setNotes] = useState<string>(editingLog?.notes ?? '');
+  const [notes, setNotes] = useState<string>(sourceLog?.notes ?? '');
   const [receiptPhotoDataUrl, setReceiptPhotoDataUrl] = useState<string | undefined>(
     editingLog?.receiptPhotoDataUrl
   );
@@ -63,25 +89,46 @@ export function RefuelForm({ vehicle, logs, editingLog, onSave, onCancel }: Refu
   const [saving, setSaving] = useState(false);
 
   const litersNum = Number.parseFloat(litersStr.replace(',', '.')) || 0;
+  const amountPresets = vehicle.type === 'car' ? CAR_AMOUNT_PRESETS : BIKE_AMOUNT_PRESETS;
+
+  const customFuelChips = useMemo(() => {
+    const recent = getRecentCustomFuels(logs, vehicle.id, fuelPresets);
+    const defaults = getCustomFuelSuggestions(vehicleFuelCategory);
+    return Array.from(new Set([...recent, ...defaults]));
+  }, [logs, vehicle.id, fuelPresets, vehicleFuelCategory]);
+
+  const recentStations = useMemo(
+    () => getRecentGasStations(logs, vehicle.id),
+    [logs, vehicle.id]
+  );
+
+  const applyFuelSuggestionPrice = (selectedFuel: string) => {
+    if (editingLog) return;
+    const suggested = getLatestFuelPrice(logs, vehicle.id, selectedFuel);
+    setPricePerLiter(suggested);
+    if (totalPaid > 0 && suggested > 0) {
+      const res = computeRefuelValues({
+        pricePerLiter: suggested,
+        totalPaid,
+        liters: litersNum,
+        previousOdometer,
+        currentOdometer,
+        editedField: 'pricePerLiter',
+      });
+      setLitersStr(res.liters > 0 ? String(res.liters) : '');
+    }
+  };
 
   const handleSelectFuelPreset = (preset: string) => {
     setIsCustomFuel(false);
     setFuelType(preset);
-    if (!editingLog) {
-      const suggested = getLatestFuelPrice(logs, vehicle.id, preset);
-      setPricePerLiter(suggested);
-      if (totalPaid > 0 && suggested > 0) {
-        const res = computeRefuelValues({
-          pricePerLiter: suggested,
-          totalPaid,
-          liters: litersNum,
-          previousOdometer,
-          currentOdometer,
-          editedField: 'pricePerLiter',
-        });
-        setLitersStr(res.liters > 0 ? String(res.liters) : '');
-      }
-    }
+    applyFuelSuggestionPrice(preset);
+  };
+
+  const handleSelectCustomFuelChip = (name: string) => {
+    setIsCustomFuel(true);
+    setCustomFuel(name);
+    applyFuelSuggestionPrice(name);
   };
 
   const handlePriceChange = (val: number) => {
@@ -127,12 +174,39 @@ export function RefuelForm({ vehicle, logs, editingLog, onSave, onCancel }: Refu
     setPricePerLiter(res.pricePerLiter);
   };
 
+  const handleSwitchOdoMode = (nextMode: 'odometer' | 'trip') => {
+    setOdoInputMode(nextMode);
+    if (nextMode === 'trip') {
+      const diff = currentOdometer - previousOdometer;
+      setTripKmStr(diff > 0 ? String(diff) : '');
+    }
+  };
+
+  const handlePrevOdoChange = (val: number) => {
+    setPreviousOdometer(val);
+    if (odoInputMode === 'trip') {
+      const trip = Number.parseFloat(tripKmStr.replace(',', '.')) || 0;
+      setCurrentOdometer(Math.round(val + trip));
+    }
+  };
+
+  const handleTripChange = (raw: string) => {
+    setTripKmStr(raw);
+    const trip = Math.max(0, Number.parseFloat(raw.replace(',', '.')) || 0);
+    setCurrentOdometer(Math.round(previousOdometer + trip));
+    setConfirmOdometerOverride(false);
+  };
+
   const preview = useMemo(
     () => computeRefuelEfficiency(currentOdometer, previousOdometer, litersNum, totalPaid),
     [currentOdometer, previousOdometer, litersNum, totalPaid]
   );
 
-  const odoValidation = validateOdometerReading(currentOdometer, previousOdometer, 'previous odometer');
+  const odoValidation = validateOdometerReading(
+    currentOdometer,
+    previousOdometer,
+    'previous odometer'
+  );
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -213,35 +287,71 @@ export function RefuelForm({ vehicle, logs, editingLog, onSave, onCancel }: Refu
           </button>
         </div>
         {isCustomFuel && (
-          <input
-            type="text"
-            value={customFuel}
-            onChange={(e) => setCustomFuel(e.target.value)}
-            placeholder="e.g., Shell V-Power Nitro+"
-            required
-            className="mt-2 w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-          />
+          <div className="mt-2 space-y-1.5">
+            <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+              {customFuelChips.map((chip) => (
+                <button
+                  key={chip}
+                  type="button"
+                  onClick={() => handleSelectCustomFuelChip(chip)}
+                  className={`shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-semibold border ${
+                    customFuel === chip
+                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40'
+                      : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                  }`}
+                >
+                  {chip}
+                </button>
+              ))}
+            </div>
+            <input
+              type="text"
+              value={customFuel}
+              onChange={(e) => setCustomFuel(e.target.value)}
+              placeholder="e.g., Shell V-Power Nitro+"
+              required
+              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            />
+          </div>
         )}
       </div>
 
-      {/* Price/L, Total Paid, Liters */}
-      <div className="grid grid-cols-2 gap-2.5">
-        <CurrencyInput
-          id="refuel-total"
-          label="Total Paid (IDR)"
-          value={totalPaid}
-          onChange={handleTotalPaidChange}
-          placeholder="150.000"
-          required
-        />
-        <CurrencyInput
-          id="refuel-price"
-          label="Price / Liter"
-          value={pricePerLiter}
-          onChange={handlePriceChange}
-          placeholder="12.950"
-          required
-        />
+      {/* Price/L, Total Paid, Quick Amount Chips */}
+      <div className="space-y-2">
+        <div className="grid grid-cols-2 gap-2.5">
+          <CurrencyInput
+            id="refuel-total"
+            label="Total Paid (IDR)"
+            value={totalPaid}
+            onChange={handleTotalPaidChange}
+            placeholder="150.000"
+            required
+          />
+          <CurrencyInput
+            id="refuel-price"
+            label="Price / Liter"
+            value={pricePerLiter}
+            onChange={handlePriceChange}
+            placeholder="12.100"
+            required
+          />
+        </div>
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+          {amountPresets.map((amt) => (
+            <button
+              key={amt}
+              type="button"
+              onClick={() => handleTotalPaidChange(amt)}
+              className={`shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-semibold border transition-colors ${
+                totalPaid === amt
+                  ? 'bg-emerald-600 text-white border-emerald-600'
+                  : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-500/50'
+              }`}
+            >
+              {amt / 1000}rb
+            </button>
+          ))}
+        </div>
       </div>
 
       <div className="grid grid-cols-2 gap-2.5">
@@ -279,46 +389,101 @@ export function RefuelForm({ vehicle, logs, editingLog, onSave, onCancel }: Refu
         </div>
       </div>
 
-      {/* Odometers */}
-      <div className="grid grid-cols-2 gap-2.5">
-        <div>
-          <label
-            htmlFor="refuel-prev-odo"
-            className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1"
-          >
-            Previous Odometer (km)
-          </label>
-          <input
-            id="refuel-prev-odo"
-            type="number"
-            inputMode="numeric"
-            min={0}
-            value={previousOdometer}
-            onChange={(e) => setPreviousOdometer(Number(e.target.value) || 0)}
-            className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm font-semibold text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-          />
+      {/* Odometers with Odometer / +Trip km mode toggle */}
+      <div className="space-y-2">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
+            Distance / Odometer
+          </span>
+          <div className="inline-flex rounded-lg bg-slate-200/70 dark:bg-slate-800 p-0.5 text-[10px] font-semibold">
+            <button
+              type="button"
+              onClick={() => handleSwitchOdoMode('odometer')}
+              className={`px-2 py-0.5 rounded-md transition-colors ${
+                odoInputMode === 'odometer'
+                  ? 'bg-white dark:bg-slate-950 text-emerald-600 dark:text-emerald-400 shadow-xs'
+                  : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              Odometer
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSwitchOdoMode('trip')}
+              className={`px-2 py-0.5 rounded-md transition-colors ${
+                odoInputMode === 'trip'
+                  ? 'bg-white dark:bg-slate-950 text-emerald-600 dark:text-emerald-400 shadow-xs'
+                  : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              + Trip km
+            </button>
+          </div>
         </div>
 
-        <div>
-          <label
-            htmlFor="refuel-curr-odo"
-            className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1"
-          >
-            Current Odometer (km)<span className="text-rose-500 ml-0.5">*</span>
-          </label>
-          <input
-            id="refuel-curr-odo"
-            type="number"
-            inputMode="numeric"
-            min={0}
-            value={currentOdometer}
-            onChange={(e) => {
-              setCurrentOdometer(Number(e.target.value) || 0);
-              setConfirmOdometerOverride(false);
-            }}
-            required
-            className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm font-semibold text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-          />
+        <div className="grid grid-cols-2 gap-2.5">
+          <div>
+            <label
+              htmlFor="refuel-prev-odo"
+              className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1"
+            >
+              Previous Odometer (km)
+            </label>
+            <input
+              id="refuel-prev-odo"
+              type="number"
+              inputMode="numeric"
+              min={0}
+              value={previousOdometer}
+              onChange={(e) => handlePrevOdoChange(Number(e.target.value) || 0)}
+              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm font-semibold text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            />
+          </div>
+
+          {odoInputMode === 'odometer' ? (
+            <div>
+              <label
+                htmlFor="refuel-curr-odo"
+                className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1"
+              >
+                Current Odometer (km)<span className="text-rose-500 ml-0.5">*</span>
+              </label>
+              <input
+                id="refuel-curr-odo"
+                type="number"
+                inputMode="numeric"
+                min={0}
+                value={currentOdometer}
+                onChange={(e) => {
+                  setCurrentOdometer(Number(e.target.value) || 0);
+                  setConfirmOdometerOverride(false);
+                }}
+                required
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm font-semibold text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+          ) : (
+            <div>
+              <label
+                htmlFor="refuel-trip-km"
+                className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1"
+              >
+                Trip Distance (km)
+              </label>
+              <input
+                id="refuel-trip-km"
+                type="text"
+                inputMode="decimal"
+                value={tripKmStr}
+                onChange={(e) => handleTripChange(e.target.value)}
+                placeholder="e.g., 320"
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm font-semibold text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+              <p className="mt-0.5 text-[10px] text-emerald-600 dark:text-emerald-400 font-medium">
+                New odo: {formatNumber(currentOdometer)} km
+              </p>
+            </div>
+          )}
         </div>
       </div>
 
@@ -351,7 +516,7 @@ export function RefuelForm({ vehicle, logs, editingLog, onSave, onCancel }: Refu
             </span>
             {!isFullTank && (
               <span className="rounded-full bg-amber-500/20 text-amber-700 dark:text-amber-300 px-2 py-0.5 text-[10px]">
-                Partial fill estimate
+                Partial fill (combines at next full tank)
               </span>
             )}
           </div>
@@ -386,7 +551,10 @@ export function RefuelForm({ vehicle, logs, editingLog, onSave, onCancel }: Refu
 
       {/* Date & Notes */}
       <div>
-        <label htmlFor="refuel-date" className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+        <label
+          htmlFor="refuel-date"
+          className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1"
+        >
           Date & Time
         </label>
         <input
@@ -400,17 +568,28 @@ export function RefuelForm({ vehicle, logs, editingLog, onSave, onCancel }: Refu
       </div>
 
       <div>
-        <label htmlFor="refuel-notes" className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+        <label
+          htmlFor="refuel-notes"
+          className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1"
+        >
           Notes (Gas Station / Trip)
         </label>
         <input
           id="refuel-notes"
           type="text"
+          list="recent-gas-stations"
           value={notes}
           onChange={(e) => setNotes(e.target.value)}
           placeholder="e.g., Shell Simatupang"
           className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
         />
+        {recentStations.length > 0 && (
+          <datalist id="recent-gas-stations">
+            {recentStations.map((st) => (
+              <option key={st} value={st} />
+            ))}
+          </datalist>
+        )}
       </div>
 
       <ReceiptUploader value={receiptPhotoDataUrl} onChange={setReceiptPhotoDataUrl} />

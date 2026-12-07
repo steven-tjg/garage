@@ -15,6 +15,7 @@ import { formatOdometer } from '../utils/format';
 import { getFuelPresetsForCategory, inferFuelCategory } from '../utils/fuels';
 import { compressImageFile } from '../utils/imageCompression';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
+import { useModalBehavior } from '../hooks/useModalBehavior';
 
 interface GaragePageProps {
   vehicles: Vehicle[];
@@ -92,6 +93,8 @@ export function GaragePage({
     setEditing(null);
     onResetCreateInitially?.();
   };
+
+  useModalBehavior(formOpen, closeForm);
 
   const handlePhotoUpload = async (file?: File) => {
     if (!file) return;

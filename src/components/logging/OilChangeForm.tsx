@@ -1,6 +1,7 @@
-import { useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import { AlertTriangle, Bell } from 'lucide-react';
 import type { LogEntry, OilChangeDetails, Vehicle } from '../../types/models';
+import { getLastLogByCategory, getRecentWorkshops } from '../../utils/calculations';
 import { addMonthsToDateStr, toLocalDateTimeInputValue } from '../../utils/format';
 import { validateOdometerReading } from '../../utils/validation';
 import { CurrencyInput } from '../common/CurrencyInput';
@@ -10,28 +11,48 @@ const VISCOSITY_PRESETS = ['5W-30', '10W-40', '0W-20', '10W-30', '15W-40'];
 
 interface OilChangeFormProps {
   vehicle: Vehicle;
+  logs: LogEntry[];
   editingLog?: LogEntry | null;
+  prefillLog?: LogEntry | null;
   onSave: (log: LogEntry) => Promise<void>;
   onCancel: () => void;
 }
 
-export function OilChangeForm({ vehicle, editingLog, onSave, onCancel }: OilChangeFormProps) {
-  const existing = editingLog?.category === 'oil' ? (editingLog.details as OilChangeDetails) : null;
+export function OilChangeForm({
+  vehicle,
+  logs,
+  editingLog,
+  prefillLog,
+  onSave,
+  onCancel,
+}: OilChangeFormProps) {
+  const lastOilLog = useMemo(
+    () => getLastLogByCategory(logs, vehicle.id, 'oil'),
+    [logs, vehicle.id]
+  );
+  const sourceLog =
+    editingLog ?? (prefillLog?.category === 'oil' ? prefillLog : null);
+  const smartSeed =
+    (sourceLog?.details as OilChangeDetails | undefined) ??
+    (lastOilLog?.details as OilChangeDetails | undefined) ??
+    null;
+
   const defaultInterval = vehicle.type === 'car' ? 5000 : 2000;
+  const defaultMonths = vehicle.type === 'car' ? 6 : 3;
 
   const [date, setDate] = useState(editingLog?.date ?? toLocalDateTimeInputValue());
   const [odometer, setOdometer] = useState<number>(
     editingLog?.odometer ?? vehicle.currentOdometer
   );
   const [brandAndViscosity, setBrandAndViscosity] = useState(
-    existing?.brandAndViscosity ?? (vehicle.type === 'car' ? '5W-30' : '10W-40')
+    smartSeed?.brandAndViscosity ?? (vehicle.type === 'car' ? '5W-30' : '10W-40')
   );
   const [filterReplaced, setFilterReplaced] = useState<boolean>(
-    existing?.filterReplaced ?? vehicle.type === 'car'
+    smartSeed?.filterReplaced ?? vehicle.type === 'car'
   );
-  const [totalCost, setTotalCost] = useState<number>(editingLog?.totalCost ?? 0);
-  const [workshopName, setWorkshopName] = useState(existing?.workshopName ?? '');
-  const [notes, setNotes] = useState(editingLog?.notes ?? '');
+  const [totalCost, setTotalCost] = useState<number>(sourceLog?.totalCost ?? 0);
+  const [workshopName, setWorkshopName] = useState(smartSeed?.workshopName ?? '');
+  const [notes, setNotes] = useState(sourceLog?.notes ?? '');
   const [receiptPhotoDataUrl, setReceiptPhotoDataUrl] = useState<string | undefined>(
     editingLog?.receiptPhotoDataUrl
   );
@@ -40,13 +61,21 @@ export function OilChangeForm({ vehicle, editingLog, onSave, onCancel }: OilChan
     editingLog ? Boolean(editingLog.reminder) : true
   );
   const [nextOdometer, setNextOdometer] = useState<number>(
-    editingLog?.reminder?.nextOdometer ?? (editingLog?.odometer ?? vehicle.currentOdometer) + defaultInterval
+    editingLog?.reminder?.nextOdometer ??
+      (editingLog?.odometer ?? vehicle.currentOdometer) + defaultInterval
   );
   const [nextDate, setNextDate] = useState<string>(
-    editingLog?.reminder?.nextDate ?? addMonthsToDateStr(date, vehicle.type === 'car' ? 6 : 3)
+    editingLog?.reminder?.nextDate ?? addMonthsToDateStr(date, defaultMonths)
   );
+  const [reminderDateTouched, setReminderDateTouched] = useState(Boolean(editingLog));
+  const [reminderOdoTouched, setReminderOdoTouched] = useState(Boolean(editingLog));
   const [confirmOdometerOverride, setConfirmOdometerOverride] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  const recentWorkshops = useMemo(
+    () => getRecentWorkshops(logs, vehicle.id),
+    [logs, vehicle.id]
+  );
 
   const odoValidation = editingLog
     ? { hasWarning: false }
@@ -54,6 +83,7 @@ export function OilChangeForm({ vehicle, editingLog, onSave, onCancel }: OilChan
 
   const applyIntervalKm = (km: number) => {
     setNextOdometer(odometer + km);
+    setReminderOdoTouched(true);
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -105,7 +135,13 @@ export function OilChangeForm({ vehicle, editingLog, onSave, onCancel }: OilChan
           <input
             type="datetime-local"
             value={date}
-            onChange={(e) => setDate(e.target.value)}
+            onChange={(e) => {
+              const nextVal = e.target.value;
+              setDate(nextVal);
+              if (!reminderDateTouched) {
+                setNextDate(addMonthsToDateStr(nextVal, defaultMonths));
+              }
+            }}
             required
             className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-amber-500"
           />
@@ -122,7 +158,7 @@ export function OilChangeForm({ vehicle, editingLog, onSave, onCancel }: OilChan
             onChange={(e) => {
               const nextVal = Number(e.target.value) || 0;
               setOdometer(nextVal);
-              if (!editingLog) setNextOdometer(nextVal + defaultInterval);
+              if (!reminderOdoTouched) setNextOdometer(nextVal + defaultInterval);
               setConfirmOdometerOverride(false);
             }}
             required
@@ -208,11 +244,19 @@ export function OilChangeForm({ vehicle, editingLog, onSave, onCancel }: OilChan
         </label>
         <input
           type="text"
+          list="recent-workshops-oil"
           value={workshopName}
           onChange={(e) => setWorkshopName(e.target.value)}
           placeholder="e.g., Shop & Drive / Bengkel Resmi"
           className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-amber-500"
         />
+        {recentWorkshops.length > 0 && (
+          <datalist id="recent-workshops-oil">
+            {recentWorkshops.map((w) => (
+              <option key={w} value={w} />
+            ))}
+          </datalist>
+        )}
       </div>
 
       {/* Reminder Box */}
@@ -252,7 +296,10 @@ export function OilChangeForm({ vehicle, editingLog, onSave, onCancel }: OilChan
                   type="number"
                   inputMode="numeric"
                   value={nextOdometer}
-                  onChange={(e) => setNextOdometer(Number(e.target.value) || 0)}
+                  onChange={(e) => {
+                    setNextOdometer(Number(e.target.value) || 0);
+                    setReminderOdoTouched(true);
+                  }}
                   className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100"
                 />
               </div>
@@ -263,7 +310,10 @@ export function OilChangeForm({ vehicle, editingLog, onSave, onCancel }: OilChan
                 <input
                   type="date"
                   value={nextDate}
-                  onChange={(e) => setNextDate(e.target.value)}
+                  onChange={(e) => {
+                    setNextDate(e.target.value);
+                    setReminderDateTouched(true);
+                  }}
                   className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
                 />
               </div>

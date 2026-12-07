@@ -13,6 +13,7 @@ import { createLocalRepository } from '../services/localRepo';
 import type { DataRepository } from '../services/repository';
 import { buildSampleDataset } from '../services/seed';
 import type { LogEntry, UserPreferences, Vehicle } from '../types/models';
+import { reconcileVehicleOdometer } from '../utils/calculations';
 import { useAuth } from './useAuth';
 
 interface VehicleDataContextValue {
@@ -26,7 +27,7 @@ interface VehicleDataContextValue {
   saveVehicle: (vehicle: Vehicle) => Promise<void>;
   deleteVehicle: (id: string) => Promise<void>;
   saveLog: (log: LogEntry) => Promise<void>;
-  deleteLog: (id: string) => Promise<void>;
+  deleteLog: (id: string) => Promise<LogEntry | null>;
   updatePreferences: (partial: Partial<UserPreferences>) => Promise<void>;
   toggleSampleData: (enable: boolean) => Promise<void>;
   replaceAllData: (vehicles: Vehicle[], logs: LogEntry[], prefs?: Partial<UserPreferences>) => Promise<void>;
@@ -113,24 +114,43 @@ export function VehicleDataProvider({ children }: { children: ReactNode }) {
 
   const saveLog = useCallback(
     async (log: LogEntry) => {
+      const previousLog = logs.find((l) => l.id === log.id) ?? null;
       await repo.saveLog(log);
       const targetVehicle = vehicles.find((v) => v.id === log.vehicleId);
-      if (targetVehicle && log.odometer > targetVehicle.currentOdometer) {
-        await repo.saveVehicle({
-          ...targetVehicle,
-          currentOdometer: log.odometer,
-          updatedAt: new Date().toISOString(),
-        });
+      if (targetVehicle) {
+        const nextOdometer = reconcileVehicleOdometer(targetVehicle, previousLog, log, logs);
+        if (nextOdometer !== null) {
+          await repo.saveVehicle({
+            ...targetVehicle,
+            currentOdometer: nextOdometer,
+            updatedAt: new Date().toISOString(),
+          });
+        }
       }
     },
-    [repo, vehicles]
+    [repo, vehicles, logs]
   );
 
   const deleteLog = useCallback(
-    async (id: string) => {
+    async (id: string): Promise<LogEntry | null> => {
+      const existing = logs.find((l) => l.id === id) ?? null;
       await repo.deleteLog(id);
+      if (existing) {
+        const targetVehicle = vehicles.find((v) => v.id === existing.vehicleId);
+        if (targetVehicle) {
+          const nextOdometer = reconcileVehicleOdometer(targetVehicle, existing, null, logs);
+          if (nextOdometer !== null) {
+            await repo.saveVehicle({
+              ...targetVehicle,
+              currentOdometer: nextOdometer,
+              updatedAt: new Date().toISOString(),
+            });
+          }
+        }
+      }
+      return existing;
     },
-    [repo]
+    [repo, vehicles, logs]
   );
 
   const updatePreferences = useCallback(

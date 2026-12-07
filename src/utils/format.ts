@@ -73,6 +73,42 @@ export function addMonthsToDateStr(dateStr: string, months: number): string {
   return toDateInputValue(base);
 }
 
+export function addYearsToDateStr(dateStr: string, years: number): string {
+  const [y, m, d] = dateStr.slice(0, 10).split('-').map(Number);
+  if (!y || !m || !d) return toDateInputValue();
+  const targetYear = y + years;
+  const maxDay = new Date(targetYear, m, 0).getDate();
+  const clampedDay = Math.min(d, maxDay);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${targetYear}-${pad(m)}-${pad(clampedDay)}`;
+}
+
+export function getCurrentMonthKey(date: Date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}`;
+}
+
+export function formatMonthHeading(monthKey: string): string {
+  const d = new Date(`${monthKey}-01T00:00:00`);
+  if (Number.isNaN(d.getTime())) return monthKey;
+  return new Intl.DateTimeFormat('en-GB', {
+    month: 'long',
+    year: 'numeric',
+  }).format(d);
+}
+
+export function formatRelativeDaysAgo(isoStr?: string, now: Date = new Date()): string {
+  if (!isoStr) return 'Never backed up';
+  const d = new Date(isoStr);
+  if (Number.isNaN(d.getTime())) return 'Never backed up';
+  const todayMid = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const dMid = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const diffDays = Math.round((todayMid.getTime() - dMid.getTime()) / (1000 * 60 * 60 * 24));
+  if (diffDays <= 0) return 'Today';
+  if (diffDays === 1) return 'Yesterday';
+  return `${diffDays} days ago`;
+}
+
 export function formatDisplayDate(isoStr: string): string {
   const d = new Date(isoStr);
   if (Number.isNaN(d.getTime())) return isoStr;

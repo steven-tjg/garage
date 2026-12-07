@@ -1,17 +1,28 @@
 import { describe, expect, it } from 'vitest';
 import {
+  computeFullToFullRefuelSeries,
   computeRefuelEfficiency,
   computeRefuelValues,
   computeVehicleReminders,
   evaluateReminderStatus,
   getLatestFuelPrice,
+  reconcileVehicleOdometer,
 } from '../calculations';
 import { getFuelPresetsForCategory, inferFuelCategory } from '../fuels';
-import { formatCostPerKm, formatIDR, formatKmPerLiter, formatLitersPerKm } from '../format';
+import {
+  addYearsToDateStr,
+  formatCostPerKm,
+  formatIDR,
+  formatKmPerLiter,
+  formatLitersPerKm,
+  formatRelativeDaysAgo,
+  getCurrentMonthKey,
+} from '../format';
 import { validateOdometerReading } from '../validation';
 import { parseBackupJson, serializeBackup, createBackupPayload } from '../../services/backup';
+import { buildLogsCsv, escapeCsvCell } from '../../services/exportCsv';
 import { buildSampleDataset } from '../../services/seed';
-import type { Vehicle } from '../../types/models';
+import type { LogEntry, Vehicle } from '../../types/models';
 
 describe('IDR and metric formatting', () => {
   it('formats IDR with dot thousand separators', () => {
@@ -144,5 +155,152 @@ describe('JSON Backup Export / Import', () => {
   it('throws on invalid JSON backup', () => {
     expect(() => parseBackupJson('not json')).toThrow();
     expect(() => parseBackupJson('{"schemaVersion": 99}')).toThrow();
+  });
+});
+
+describe('Local timezone month key & STNK year arithmetic', () => {
+  it('computes month key in local timezone instead of UTC', () => {
+    const localEarlyMorning = new Date(2026, 11, 1, 0, 30, 0); // Dec 1, 00:30 local
+    expect(getCurrentMonthKey(localEarlyMorning)).toBe('2026-12');
+  });
+
+  it('adds 1 and 5 years cleanly including leap days', () => {
+    expect(addYearsToDateStr('2026-08-17', 1)).toBe('2027-08-17');
+    expect(addYearsToDateStr('2024-02-29', 1)).toBe('2025-02-28');
+    expect(addYearsToDateStr('2026-08-17', 5)).toBe('2031-08-17');
+  });
+});
+
+describe('Full-to-full fuel efficiency aggregation', () => {
+  const makeRefuel = (
+    id: string,
+    date: string,
+    prevOdo: number,
+    odo: number,
+    liters: number,
+    totalCost: number,
+    isFullTank: boolean
+  ): LogEntry => ({
+    id,
+    vehicleId: 'v1',
+    category: 'refuel',
+    date,
+    odometer: odo,
+    totalCost,
+    details: {
+      fuelType: 'Pertamax (RON 92)',
+      pricePerLiter: 12100,
+      liters,
+      previousOdometer: prevOdo,
+      isFullTank,
+      distanceDriven: odo - prevOdo,
+      kmPerLiter: Number(((odo - prevOdo) / liters).toFixed(2)),
+      litersPerKm: Number((liters / (odo - prevOdo)).toFixed(4)),
+      costPerKm: Math.round(totalCost / (odo - prevOdo)),
+    },
+    createdAt: date,
+    updatedAt: date,
+  });
+
+  it('aggregates partial fills into the next full tank accurately', () => {
+    const logs: LogEntry[] = [
+      makeRefuel('r1', '2026-11-01T08:00', 9700, 10000, 20, 242000, true), // 300km / 20L = 15 km/L
+      makeRefuel('r2', '2026-11-10T08:00', 10000, 10200, 10, 121000, false), // partial
+      makeRefuel('r3', '2026-11-20T08:00', 10200, 10500, 25, 302500, true), // combined: 500km / 35L = 14.29 km/L
+    ];
+    const points = computeFullToFullRefuelSeries(logs);
+    expect(points).toHaveLength(2);
+    expect(points[0].kmPerLiter).toBe(15);
+    expect(points[0].aggregatedCount).toBe(1);
+    expect(points[1].distanceDriven).toBe(500);
+    expect(points[1].liters).toBe(35);
+    expect(points[1].kmPerLiter).toBe(14.29);
+    expect(points[1].aggregatedCount).toBe(2);
+    expect(points[1].isEstimate).toBe(false);
+  });
+
+  it('falls back to partial estimates when no full tank exists yet', () => {
+    const logs: LogEntry[] = [
+      makeRefuel('r1', '2026-11-10T08:00', 10000, 10200, 10, 121000, false),
+    ];
+    const points = computeFullToFullRefuelSeries(logs);
+    expect(points).toHaveLength(1);
+    expect(points[0].isEstimate).toBe(true);
+    expect(points[0].kmPerLiter).toBe(20);
+  });
+});
+
+describe('Odometer reconciliation on edit and delete', () => {
+  const vehicle: Vehicle = {
+    id: 'v1',
+    type: 'car',
+    name: 'Test Car',
+    licensePlate: 'B 1234 XY',
+    year: 2022,
+    currentOdometer: 35000,
+    defaultFuelType: 'Pertamax (RON 92)',
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+  };
+
+  const makeLog = (id: string, odo: number): LogEntry => ({
+    id,
+    vehicleId: 'v1',
+    category: 'service',
+    date: '2026-11-01T10:00',
+    odometer: odo,
+    totalCost: 100000,
+    details: { serviceCategory: 'Other' },
+    createdAt: '2026-11-01T10:00',
+    updatedAt: '2026-11-01T10:00',
+  });
+
+  it('drops vehicle odometer to next highest log when peak log is deleted', () => {
+    const l1 = makeLog('l1', 34200);
+    const l2 = makeLog('l2', 35000);
+    expect(reconcileVehicleOdometer(vehicle, l2, null, [l1, l2])).toBe(34200);
+  });
+
+  it('adjusts vehicle odometer downward when a typo peak log is corrected', () => {
+    const typoVehicle = { ...vehicle, currentOdometer: 350000 };
+    const l1 = makeLog('l1', 34200);
+    const prevTypo = makeLog('l2', 350000);
+    const fixed = makeLog('l2', 35000);
+    expect(reconcileVehicleOdometer(typoVehicle, prevTypo, fixed, [l1, prevTypo])).toBe(35000);
+  });
+
+  it('does not overwrite a manually higher vehicle odometer when older log is deleted', () => {
+    const manualVehicle = { ...vehicle, currentOdometer: 36500 };
+    const l1 = makeLog('l1', 34200);
+    const l2 = makeLog('l2', 35000);
+    expect(reconcileVehicleOdometer(manualVehicle, l2, null, [l1, l2])).toBeNull();
+  });
+});
+
+describe('CSV export & backup freshness formatting', () => {
+  it('escapes commas, quotes, and newlines per RFC-4180', () => {
+    expect(escapeCsvCell('Plain text')).toBe('Plain text');
+    expect(escapeCsvCell('Shell, Simatupang')).toBe('"Shell, Simatupang"');
+    expect(escapeCsvCell('Said "full"')).toBe('"Said ""full"""');
+    expect(escapeCsvCell('Line 1\nLine 2')).toBe('"Line 1\nLine 2"');
+  });
+
+  it('exports sample vehicles and logs to UTF-8 BOM CSV with expected headers', () => {
+    const fixedDate = new Date('2026-12-04T09:00:00');
+    const sample = buildSampleDataset(fixedDate);
+    const csv = buildLogsCsv(sample.vehicles, sample.logs);
+    expect(csv.startsWith('\uFEFFDate,Vehicle,License Plate,Category,')).toBe(true);
+    const lines = csv.slice(1).split('\r\n');
+    expect(lines).toHaveLength(sample.logs.length + 1);
+    expect(csv).toContain('Toyota Avanza 1.5 G');
+    expect(csv).toContain('Yamaha NMAX 155 Connected');
+  });
+
+  it('formats relative backup freshness accurately', () => {
+    const now = new Date('2026-12-08T08:00:00');
+    expect(formatRelativeDaysAgo(undefined, now)).toBe('Never backed up');
+    expect(formatRelativeDaysAgo('2026-12-08T01:00:00', now)).toBe('Today');
+    expect(formatRelativeDaysAgo('2026-12-07T22:00:00', now)).toBe('Yesterday');
+    expect(formatRelativeDaysAgo('2026-12-03T10:00:00', now)).toBe('5 days ago');
   });
 });

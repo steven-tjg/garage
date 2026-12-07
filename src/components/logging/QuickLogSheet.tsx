@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { X } from 'lucide-react';
+import { useModalBehavior } from '../../hooks/useModalBehavior';
 import type { LogCategory, LogEntry, Vehicle } from '../../types/models';
 import { CATEGORY_META, CategoryIcon } from '../common/CategoryBadge';
 import { BatteryForm } from './BatteryForm';
@@ -16,6 +17,7 @@ interface QuickLogSheetProps {
   activeVehicle: Vehicle | null;
   logs: LogEntry[];
   editingLog?: LogEntry | null;
+  prefillLog?: LogEntry | null;
   initialCategory?: LogCategory;
   onClose: () => void;
   onSaveLog: (log: LogEntry) => Promise<void>;
@@ -28,15 +30,20 @@ export function QuickLogSheet({
   activeVehicle,
   logs,
   editingLog,
+  prefillLog,
   initialCategory = 'refuel',
   onClose,
   onSaveLog,
   onAddVehicleFirst,
 }: QuickLogSheetProps) {
+  useModalBehavior(open, onClose);
+
   const [selectedCategory, setSelectedCategory] = useState<LogCategory>(
-    editingLog?.category ?? initialCategory
+    editingLog?.category ?? prefillLog?.category ?? initialCategory
   );
-  const [vehicleIdOverride, setVehicleIdOverride] = useState<string | null>(null);
+  const [vehicleIdOverride, setVehicleIdOverride] = useState<string | null>(
+    prefillLog?.vehicleId ?? null
+  );
 
   if (!open) return null;
 
@@ -53,8 +60,13 @@ export function QuickLogSheet({
     onClose();
   };
 
+  const formKey = `${targetVehicle?.id ?? 'none'}-${editingLog?.id ?? prefillLog?.id ?? 'new'}`;
+
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={editingLog ? 'Edit Activity Log' : 'Quick Log'}
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs"
       onClick={onClose}
     >
@@ -65,7 +77,11 @@ export function QuickLogSheet({
         <div className="flex items-center justify-between mb-3">
           <div>
             <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-              {editingLog ? 'Edit Activity Log' : 'Quick Log (<15s)'}
+              {editingLog
+                ? 'Edit Activity Log'
+                : prefillLog
+                  ? 'Log Again (Prefilled)'
+                  : 'Quick Log (<15s)'}
             </h2>
             {targetVehicle && (
               <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -147,46 +163,55 @@ export function QuickLogSheet({
 
             {currentCategory === 'refuel' && (
               <RefuelForm
-                key={`${targetVehicle.id}-${editingLog?.id ?? 'new'}`}
+                key={formKey}
                 vehicle={targetVehicle}
                 logs={logs}
                 editingLog={editingLog}
+                prefillLog={prefillLog}
                 onSave={handleSave}
                 onCancel={onClose}
               />
             )}
             {currentCategory === 'oil' && (
               <OilChangeForm
-                key={`${targetVehicle.id}-${editingLog?.id ?? 'new'}`}
+                key={formKey}
                 vehicle={targetVehicle}
+                logs={logs}
                 editingLog={editingLog}
+                prefillLog={prefillLog}
                 onSave={handleSave}
                 onCancel={onClose}
               />
             )}
             {currentCategory === 'tire' && (
               <TireNitrogenForm
-                key={`${targetVehicle.id}-${editingLog?.id ?? 'new'}`}
+                key={formKey}
                 vehicle={targetVehicle}
+                logs={logs}
                 editingLog={editingLog}
+                prefillLog={prefillLog}
                 onSave={handleSave}
                 onCancel={onClose}
               />
             )}
             {currentCategory === 'battery' && (
               <BatteryForm
-                key={`${targetVehicle.id}-${editingLog?.id ?? 'new'}`}
+                key={formKey}
                 vehicle={targetVehicle}
+                logs={logs}
                 editingLog={editingLog}
+                prefillLog={prefillLog}
                 onSave={handleSave}
                 onCancel={onClose}
               />
             )}
             {currentCategory === 'service' && (
               <ServiceForm
-                key={`${targetVehicle.id}-${editingLog?.id ?? 'new'}`}
+                key={formKey}
                 vehicle={targetVehicle}
+                logs={logs}
                 editingLog={editingLog}
+                prefillLog={prefillLog}
                 onSave={handleSave}
                 onCancel={onClose}
               />

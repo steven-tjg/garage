@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import { Camera, Loader2, Trash2, ZoomIn, X } from 'lucide-react';
+import { useModalBehavior } from '../../hooks/useModalBehavior';
 import { compressImageFile } from '../../utils/imageCompression';
 
 interface ReceiptUploaderProps {
@@ -17,6 +18,8 @@ export function ReceiptUploader({
   const [compressing, setCompressing] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useModalBehavior(previewOpen, () => setPreviewOpen(false));
 
   const handleFile = async (file?: File) => {
     if (!file) return;

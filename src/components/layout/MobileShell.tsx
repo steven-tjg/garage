@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { Cloud, CloudOff, HardDrive, WifiOff } from 'lucide-react';
 import { usePwaInstall } from '../../hooks/usePwaInstall';
+import { PwaUpdateBanner } from '../common/PwaUpdateBanner';
 
 interface MobileShellProps {
   children: ReactNode;
@@ -63,6 +64,8 @@ export function MobileShell({
               Offline mode active — new logs save locally and sync automatically.
             </div>
           )}
+
+          <PwaUpdateBanner />
 
           {headerSlot && <div className="mt-2.5">{headerSlot}</div>}
         </header>

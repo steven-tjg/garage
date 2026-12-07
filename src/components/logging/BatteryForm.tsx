@@ -1,12 +1,14 @@
-import { useState, type FormEvent } from 'react';
-import { Bell } from 'lucide-react';
+import { useMemo, useState, type FormEvent } from 'react';
+import { AlertTriangle, Bell } from 'lucide-react';
 import type {
   BatteryChemistry,
   BatteryDetails,
   LogEntry,
   Vehicle,
 } from '../../types/models';
+import { getRecentWorkshops } from '../../utils/calculations';
 import { addMonthsToDateStr, toLocalDateTimeInputValue } from '../../utils/format';
+import { validateOdometerReading } from '../../utils/validation';
 import { CurrencyInput } from '../common/CurrencyInput';
 import { ReceiptUploader } from '../common/ReceiptUploader';
 
@@ -20,14 +22,25 @@ const BATTERY_TYPES: BatteryChemistry[] = [
 
 interface BatteryFormProps {
   vehicle: Vehicle;
+  logs: LogEntry[];
   editingLog?: LogEntry | null;
+  prefillLog?: LogEntry | null;
   onSave: (log: LogEntry) => Promise<void>;
   onCancel: () => void;
 }
 
-export function BatteryForm({ vehicle, editingLog, onSave, onCancel }: BatteryFormProps) {
+export function BatteryForm({
+  vehicle,
+  logs,
+  editingLog,
+  prefillLog,
+  onSave,
+  onCancel,
+}: BatteryFormProps) {
+  const sourceLog =
+    editingLog ?? (prefillLog?.category === 'battery' ? prefillLog : null);
   const existing =
-    editingLog?.category === 'battery' ? (editingLog.details as BatteryDetails) : null;
+    sourceLog?.category === 'battery' ? (sourceLog.details as BatteryDetails) : null;
   const defaultMonths = vehicle.type === 'car' ? 24 : 18;
 
   const [date, setDate] = useState(editingLog?.date ?? toLocalDateTimeInputValue());
@@ -41,9 +54,9 @@ export function BatteryForm({ vehicle, editingLog, onSave, onCancel }: BatteryFo
     existing?.batteryType ?? 'Maintenance Free'
   );
   const [warrantyMonths, setWarrantyMonths] = useState<number>(existing?.warrantyMonths ?? 12);
-  const [totalCost, setTotalCost] = useState<number>(editingLog?.totalCost ?? 0);
+  const [totalCost, setTotalCost] = useState<number>(sourceLog?.totalCost ?? 0);
   const [workshopName, setWorkshopName] = useState(existing?.workshopName ?? '');
-  const [notes, setNotes] = useState(editingLog?.notes ?? '');
+  const [notes, setNotes] = useState(sourceLog?.notes ?? '');
   const [receiptPhotoDataUrl, setReceiptPhotoDataUrl] = useState<string | undefined>(
     editingLog?.receiptPhotoDataUrl
   );
@@ -57,10 +70,22 @@ export function BatteryForm({ vehicle, editingLog, onSave, onCancel }: BatteryFo
   const [nextOdometer, setNextOdometer] = useState<string>(
     editingLog?.reminder?.nextOdometer ? String(editingLog.reminder.nextOdometer) : ''
   );
+  const [reminderDateTouched, setReminderDateTouched] = useState(Boolean(editingLog));
+  const [confirmOdometerOverride, setConfirmOdometerOverride] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  const recentWorkshops = useMemo(
+    () => getRecentWorkshops(logs, vehicle.id),
+    [logs, vehicle.id]
+  );
+
+  const odoValidation = editingLog
+    ? { hasWarning: false }
+    : validateOdometerReading(odometer, vehicle.currentOdometer, 'vehicle odometer');
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (odoValidation.hasWarning && !confirmOdometerOverride) return;
     if (!brandAndSpec.trim()) return;
 
     setSaving(true);
@@ -110,7 +135,13 @@ export function BatteryForm({ vehicle, editingLog, onSave, onCancel }: BatteryFo
           <input
             type="datetime-local"
             value={date}
-            onChange={(e) => setDate(e.target.value)}
+            onChange={(e) => {
+              const nextVal = e.target.value;
+              setDate(nextVal);
+              if (!reminderDateTouched) {
+                setNextDate(addMonthsToDateStr(nextVal, defaultMonths));
+              }
+            }}
             required
             className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
           />
@@ -124,12 +155,33 @@ export function BatteryForm({ vehicle, editingLog, onSave, onCancel }: BatteryFo
             inputMode="numeric"
             min={0}
             value={odometer}
-            onChange={(e) => setOdometer(Number(e.target.value) || 0)}
+            onChange={(e) => {
+              setOdometer(Number(e.target.value) || 0);
+              setConfirmOdometerOverride(false);
+            }}
             required
             className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm font-semibold text-slate-900 dark:text-slate-100"
           />
         </div>
       </div>
+
+      {odoValidation.hasWarning && (
+        <div className="rounded-xl bg-amber-500/12 border border-amber-500/30 p-3 text-xs text-amber-800 dark:text-amber-200 space-y-2">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+            <span>{odoValidation.warningMessage}</span>
+          </div>
+          <label className="flex items-center gap-2 font-semibold cursor-pointer">
+            <input
+              type="checkbox"
+              checked={confirmOdometerOverride}
+              onChange={(e) => setConfirmOdometerOverride(e.target.checked)}
+              className="accent-amber-600"
+            />
+            Confirm past odometer reading
+          </label>
+        </div>
+      )}
 
       <div>
         <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
@@ -197,11 +249,19 @@ export function BatteryForm({ vehicle, editingLog, onSave, onCancel }: BatteryFo
         </label>
         <input
           type="text"
+          list="recent-workshops-battery"
           value={workshopName}
           onChange={(e) => setWorkshopName(e.target.value)}
           placeholder="e.g., Shop & Drive / Planet Ban"
           className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
         />
+        {recentWorkshops.length > 0 && (
+          <datalist id="recent-workshops-battery">
+            {recentWorkshops.map((w) => (
+              <option key={w} value={w} />
+            ))}
+          </datalist>
+        )}
       </div>
 
       {/* Replacement Reminder */}
@@ -225,7 +285,10 @@ export function BatteryForm({ vehicle, editingLog, onSave, onCancel }: BatteryFo
                 <button
                   key={months}
                   type="button"
-                  onClick={() => setNextDate(addMonthsToDateStr(date, months))}
+                  onClick={() => {
+                    setNextDate(addMonthsToDateStr(date, months));
+                    setReminderDateTouched(true);
+                  }}
                   className="rounded-lg bg-white dark:bg-slate-900 border border-rose-500/30 px-2.5 py-1 text-[11px] font-semibold text-rose-700 dark:text-rose-300"
                 >
                   +{months} months
@@ -240,7 +303,10 @@ export function BatteryForm({ vehicle, editingLog, onSave, onCancel }: BatteryFo
                 <input
                   type="date"
                   value={nextDate}
-                  onChange={(e) => setNextDate(e.target.value)}
+                  onChange={(e) => {
+                    setNextDate(e.target.value);
+                    setReminderDateTouched(true);
+                  }}
                   className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
                 />
               </div>
@@ -287,7 +353,7 @@ export function BatteryForm({ vehicle, editingLog, onSave, onCancel }: BatteryFo
         </button>
         <button
           type="submit"
-          disabled={saving}
+          disabled={saving || (odoValidation.hasWarning && !confirmOdometerOverride)}
           className="flex-[2] rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 py-3 text-sm font-bold text-white shadow-md shadow-rose-600/20"
         >
           {saving ? 'Saving...' : editingLog ? 'Update Battery Log' : 'Save Battery Replacement'}
