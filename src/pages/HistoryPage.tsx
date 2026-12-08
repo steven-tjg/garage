@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Copy, Download, Pencil, Receipt, RotateCcw, Search, Trash2, X } from 'lucide-react';
+import { Copy, Download, Loader2, Pencil, Receipt, RotateCcw, Search, Trash2, X } from 'lucide-react';
 import type {
   BatteryDetails,
   LogCategory,
@@ -10,6 +10,7 @@ import type {
   TireDetails,
   Vehicle,
 } from '../types/models';
+import { buildRefuelMetricsMap } from '../utils/calculations';
 import {
   addMonthsToDateStr,
   formatCostPerKm,
@@ -27,15 +28,19 @@ import { downloadLogsCsv } from '../services/exportCsv';
 import { CATEGORY_META, CategoryIcon } from '../components/common/CategoryBadge';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 
-type DateRangeKey = 'all' | 'month' | '3m' | '1y';
+export type DateRangeKey = 'all' | 'month' | '3m' | '1y';
+
+const PAGE_SIZE = 30;
 
 interface HistoryPageProps {
   vehicles: Vehicle[];
   logs: LogEntry[];
   activeVehicleId: string | null;
+  initialDateRange?: DateRangeKey;
   onEditLog: (log: LogEntry) => void;
   onDuplicateLog?: (log: LogEntry) => void;
   onDeleteLog: (id: string) => Promise<void>;
+  onLoadReceipt: (log: LogEntry) => Promise<string | undefined>;
 }
 
 const DATE_RANGE_OPTIONS: { id: DateRangeKey; label: string }[] = [
@@ -49,20 +54,33 @@ export function HistoryPage({
   vehicles,
   logs,
   activeVehicleId,
+  initialDateRange = 'all',
   onEditLog,
   onDuplicateLog,
   onDeleteLog,
+  onLoadReceipt,
 }: HistoryPageProps) {
   const { showToast } = useToast();
 
   const [vehicleFilter, setVehicleFilter] = useState<string>(activeVehicleId ?? 'all');
   const [categoryFilter, setCategoryFilter] = useState<LogCategory | 'all'>('all');
-  const [dateRange, setDateRange] = useState<DateRangeKey>('all');
+  const [dateRange, setDateRange] = useState<DateRangeKey>(initialDateRange);
   const [search, setSearch] = useState('');
+  const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [receiptModalUrl, setReceiptModalUrl] = useState<string | null>(null);
+  const [loadingReceiptId, setLoadingReceiptId] = useState<string | null>(null);
 
   useModalBehavior(Boolean(receiptModalUrl), () => setReceiptModalUrl(null));
+
+  useEffect(() => {
+    setDateRange(initialDateRange);
+  }, [initialDateRange]);
+
+  // Reset pagination whenever filters change
+  useEffect(() => {
+    setVisibleLimit(PAGE_SIZE);
+  }, [vehicleFilter, categoryFilter, dateRange, search]);
 
   // Keep vehicleFilter synced if activeVehicleId changes (unless user explicitly chose 'all')
   useEffect(() => {
@@ -76,10 +94,10 @@ export function HistoryPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeVehicleId, vehicles]);
 
-  const vehicleMap = useMemo(
-    () => new Map(vehicles.map((v) => [v.id, v])),
-    [vehicles]
-  );
+  const vehicleMap = useMemo(() => new Map(vehicles.map((v) => [v.id, v])), [vehicles]);
+
+  // Dynamically recomputed full-to-full metrics so History matches Analytics even after edits/deletes
+  const refuelMetricsMap = useMemo(() => buildRefuelMetricsMap(logs), [logs]);
 
   // Scoped by vehicle + date range (used for accurate category counts)
   const vehicleAndDateScoped = useMemo(() => {
@@ -145,10 +163,13 @@ export function HistoryPage({
     return { totalSpend, totalLiters };
   }, [filtered]);
 
+  const visibleLogs = useMemo(() => filtered.slice(0, visibleLimit), [filtered, visibleLimit]);
+  const remainingCount = Math.max(0, filtered.length - visibleLogs.length);
+
   const groupedByMonth = useMemo(() => {
     const groups: { monthKey: string; totalSpend: number; items: LogEntry[] }[] = [];
     const map = new Map<string, { monthKey: string; totalSpend: number; items: LogEntry[] }>();
-    for (const log of filtered) {
+    for (const log of visibleLogs) {
       const monthKey = log.date.slice(0, 7);
       let bucket = map.get(monthKey);
       if (!bucket) {
@@ -160,7 +181,7 @@ export function HistoryPage({
       bucket.items.push(log);
     }
     return groups;
-  }, [filtered]);
+  }, [visibleLogs]);
 
   const hasActiveFilters =
     search.trim().length > 0 || categoryFilter !== 'all' || dateRange !== 'all';
@@ -177,12 +198,38 @@ export function HistoryPage({
     showToast({ message: `Exported ${filtered.length} logs to CSV` });
   };
 
+  const handleOpenReceipt = async (log: LogEntry) => {
+    if (log.receiptPhotoDataUrl) {
+      setReceiptModalUrl(log.receiptPhotoDataUrl);
+      return;
+    }
+    setLoadingReceiptId(log.id);
+    try {
+      const url = await onLoadReceipt(log);
+      if (url) {
+        setReceiptModalUrl(url);
+      } else {
+        showToast({ message: 'Receipt image not found.', variant: 'error' });
+      }
+    } catch {
+      showToast({
+        message: 'Could not load receipt (check your connection).',
+        variant: 'error',
+      });
+    } finally {
+      setLoadingReceiptId(null);
+    }
+  };
+
   const renderDetailsSummary = (log: LogEntry): string => {
     switch (log.category) {
       case 'refuel': {
         const d = log.details as RefuelDetails;
-        const eff = d.kmPerLiter ? ` • ${formatKmPerLiter(d.kmPerLiter)}` : '';
-        const cpk = d.costPerKm ? ` (${formatCostPerKm(d.costPerKm)})` : '';
+        const dynamic = refuelMetricsMap.get(log.id);
+        const kmPerLiter = dynamic?.kmPerLiter ?? (d.isFullTank !== false ? d.kmPerLiter : undefined);
+        const costPerKm = dynamic?.costPerKm ?? (d.isFullTank !== false ? d.costPerKm : undefined);
+        const eff = kmPerLiter ? ` • ${formatKmPerLiter(kmPerLiter)}` : '';
+        const cpk = costPerKm ? ` (${formatCostPerKm(costPerKm)})` : '';
         const partial = d.isFullTank === false ? ' • Partial' : '';
         return `${d.fuelType} • ${d.liters} L${eff}${cpk}${partial}`;
       }
@@ -221,7 +268,7 @@ export function HistoryPage({
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search notes, workshop, fuel, battery..."
+            placeholder="Search notes, workshop, parts, fuel, battery..."
             className="w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 pl-9 pr-8 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
           />
           {search && (
@@ -358,6 +405,11 @@ export function HistoryPage({
                 {group.items.map((log) => {
                   const meta = CATEGORY_META[log.category];
                   const vehicle = vehicleMap.get(log.vehicleId);
+                  const serviceItems =
+                    log.category === 'service' ? (log.details as ServiceDetails).items : undefined;
+                  const hasReceipt = Boolean(log.hasReceipt || log.receiptPhotoDataUrl);
+                  const isLoadingReceipt = loadingReceiptId === log.id;
+
                   return (
                     <div
                       key={log.id}
@@ -395,6 +447,24 @@ export function HistoryPage({
                         {renderDetailsSummary(log)}
                       </p>
 
+                      {serviceItems && serviceItems.length > 0 && (
+                        <ul className="rounded-xl bg-slate-50 dark:bg-slate-950 px-2.5 py-1.5 space-y-1 text-[11px]">
+                          {serviceItems.map((item, idx) => (
+                            <li
+                              key={idx}
+                              className="flex items-center justify-between gap-2 text-slate-600 dark:text-slate-300"
+                            >
+                              <span className="truncate">• {item.name}</span>
+                              {item.cost ? (
+                                <span className="font-semibold shrink-0">
+                                  {formatIDR(item.cost)}
+                                </span>
+                              ) : null}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+
                       {log.notes && (
                         <p className="text-[11px] text-slate-500 dark:text-slate-400">
                           {log.notes}
@@ -403,14 +473,19 @@ export function HistoryPage({
 
                       <div className="flex items-center justify-between pt-1.5 border-t border-slate-100 dark:border-slate-800">
                         <div>
-                          {log.receiptPhotoDataUrl && (
+                          {hasReceipt && (
                             <button
                               type="button"
-                              onClick={() => setReceiptModalUrl(log.receiptPhotoDataUrl!)}
-                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400"
+                              disabled={isLoadingReceipt}
+                              onClick={() => void handleOpenReceipt(log)}
+                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 disabled:opacity-60"
                             >
-                              <Receipt className="w-3.5 h-3.5" />
-                              Receipt
+                              {isLoadingReceipt ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Receipt className="w-3.5 h-3.5" />
+                              )}
+                              {isLoadingReceipt ? 'Loading...' : 'Receipt'}
                             </button>
                           )}
                         </div>
@@ -450,6 +525,16 @@ export function HistoryPage({
               </div>
             </div>
           ))}
+
+          {remainingCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setVisibleLimit((n) => n + PAGE_SIZE)}
+              className="w-full rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 py-2.5 text-xs font-bold text-emerald-600 dark:text-emerald-400 hover:border-emerald-500/40"
+            >
+              Show More ({remainingCount} remaining)
+            </button>
+          )}
         </div>
       )}
 

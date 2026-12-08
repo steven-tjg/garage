@@ -28,7 +28,11 @@ const CSV_HEADERS = [
 
 export function escapeCsvCell(value: unknown): string {
   if (value === null || value === undefined) return '';
-  const str = String(value);
+  let str = String(value);
+  // Neutralize spreadsheet formula injection (=, +, -, @, tab, CR) for text cells
+  if (typeof value === 'string' && /^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
   if (/[",\r\n]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }
@@ -97,8 +101,12 @@ function summarizeLogForCsv(log: LogEntry): {
     }
     case 'service': {
       const d = log.details as ServiceDetails;
+      const itemsText =
+        d.items && d.items.length > 0
+          ? ` (${d.items.map((i) => i.name).join(', ')})`
+          : '';
       return {
-        summary: d.serviceCategory,
+        summary: `${d.serviceCategory}${itemsText}`,
         fuelType: '',
         liters: '',
         pricePerLiter: '',

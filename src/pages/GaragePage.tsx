@@ -54,6 +54,8 @@ export function GaragePage({
   const [stnkAnnualDueDate, setStnkAnnualDueDate] = useState('');
   const [stnkPlateRenewalDate, setStnkPlateRenewalDate] = useState('');
   const [saving, setSaving] = useState(false);
+  const [photoUploading, setPhotoUploading] = useState(false);
+  const [photoError, setPhotoError] = useState<string | null>(null);
 
   const photoInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -98,8 +100,17 @@ export function GaragePage({
 
   const handlePhotoUpload = async (file?: File) => {
     if (!file) return;
-    const compressed = await compressImageFile(file, 640, 0.72);
-    setPhotoDataUrl(compressed);
+    setPhotoError(null);
+    setPhotoUploading(true);
+    try {
+      const compressed = await compressImageFile(file, 640, 0.72);
+      setPhotoDataUrl(compressed);
+    } catch {
+      setPhotoError('Could not process vehicle photo. Please try another image.');
+    } finally {
+      setPhotoUploading(false);
+      if (photoInputRef.current) photoInputRef.current.value = '';
+    }
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -387,7 +398,7 @@ export function GaragePage({
                         onClick={() => {
                           setFuelCategory(fc);
                           const presets = getFuelPresetsForCategory(fc);
-                          setDefaultFuelType(fc === 'gasoline' ? presets[1] : presets[1]);
+                          setDefaultFuelType(presets[1] ?? presets[0]);
                         }}
                         className={`rounded-xl py-2.5 text-xs font-bold border transition-colors ${
                           fuelCategory === fc
@@ -466,11 +477,16 @@ export function GaragePage({
                 <div className="flex items-center gap-3">
                   <button
                     type="button"
+                    disabled={photoUploading}
                     onClick={() => photoInputRef.current?.click()}
-                    className="flex-1 flex items-center justify-center gap-1.5 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 py-2 text-xs font-medium text-slate-600 dark:text-slate-300"
+                    className="flex-1 flex items-center justify-center gap-1.5 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 py-2 text-xs font-medium text-slate-600 dark:text-slate-300 disabled:opacity-60"
                   >
                     <Camera className="w-4 h-4 text-emerald-500" />
-                    {photoDataUrl ? 'Change Vehicle Photo' : 'Add Vehicle Photo (Optional)'}
+                    {photoUploading
+                      ? 'Compressing photo...'
+                      : photoDataUrl
+                        ? 'Change Vehicle Photo'
+                        : 'Add Vehicle Photo (Optional)'}
                   </button>
                   {photoDataUrl && (
                     <button
@@ -482,6 +498,7 @@ export function GaragePage({
                     </button>
                   )}
                 </div>
+                {photoError && <p className="mt-1 text-xs text-rose-500">{photoError}</p>}
               </div>
 
               <div className="flex gap-2 pt-2">

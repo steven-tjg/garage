@@ -2,12 +2,16 @@ import { useMemo, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   Bell,
+  BellOff,
   CalendarClock,
+  CalendarPlus,
   Car,
   ChevronRight,
+  Clock,
   Gauge,
   Pencil,
   Plus,
+  RotateCcw,
   Settings,
   Sparkles,
   X,
@@ -16,6 +20,7 @@ import type {
   ComputedReminder,
   LogCategory,
   LogEntry,
+  UserPreferences,
   Vehicle,
 } from '../types/models';
 import {
@@ -23,6 +28,7 @@ import {
   computeVehicleReminders,
 } from '../utils/calculations';
 import {
+  addDaysToDateStr,
   addYearsToDateStr,
   formatCostPerKm,
   formatDisplayDate,
@@ -35,6 +41,7 @@ import {
   toLocalDateTimeInputValue,
 } from '../utils/format';
 import { inferFuelCategory } from '../utils/fuels';
+import { downloadReminderIcs } from '../services/calendarExport';
 import { useModalBehavior } from '../hooks/useModalBehavior';
 import { useToast } from '../hooks/useToast';
 import { CATEGORY_META, CategoryIcon } from '../components/common/CategoryBadge';
@@ -45,12 +52,17 @@ interface DashboardPageProps {
   vehicles: Vehicle[];
   activeVehicle: Vehicle | null;
   logs: LogEntry[];
+  preferences: UserPreferences;
   onQuickLogCategory: (category: LogCategory) => void;
   onSelectVehicle: (id: string) => void;
-  onSaveVehicle: (vehicle: Vehicle) => Promise<void>;
+  onSaveVehicle: (vehicle: Vehicle, opts?: { silent?: boolean }) => Promise<void>;
   onSaveLog: (log: LogEntry) => Promise<void>;
   onEditLog: (log: LogEntry) => void;
-  onOpenHistory: () => void;
+  onDismissReminder: (reminderId: string) => Promise<void>;
+  onSnoozeReminder: (reminderId: string, untilDate: string) => Promise<void>;
+  onRestoreReminders: () => Promise<void>;
+  onOpenHistory: (initialRange?: 'all' | 'month') => void;
+  onOpenAnalytics: () => void;
   onOpenGarage: () => void;
   onOpenSettings: () => void;
   onLoadSampleData: () => Promise<void>;
@@ -60,12 +72,17 @@ export function DashboardPage({
   vehicles,
   activeVehicle,
   logs,
+  preferences,
   onQuickLogCategory,
   onSelectVehicle,
   onSaveVehicle,
   onSaveLog,
   onEditLog,
+  onDismissReminder,
+  onSnoozeReminder,
+  onRestoreReminders,
   onOpenHistory,
+  onOpenAnalytics,
   onOpenGarage,
   onOpenSettings,
   onLoadSampleData,
@@ -86,6 +103,18 @@ export function DashboardPage({
   useModalBehavior(odoModalOpen, () => setOdoModalOpen(false));
   useModalBehavior(Boolean(stnkModalType), () => setStnkModalType(null));
 
+  const reminderFilters = useMemo(
+    () => ({
+      dismissedIds: preferences.dismissedReminderIds,
+      snoozedUntil: preferences.snoozedReminders,
+    }),
+    [preferences.dismissedReminderIds, preferences.snoozedReminders]
+  );
+
+  const hasHiddenReminders =
+    (preferences.dismissedReminderIds?.length ?? 0) > 0 ||
+    Object.values(preferences.snoozedReminders ?? {}).some((d) => d > toDateInputValue());
+
   const vehicleLogs = useMemo(
     () =>
       activeVehicle
@@ -99,7 +128,7 @@ export function DashboardPage({
   const otherVehicleAlerts = useMemo(() => {
     if (!activeVehicle || vehicles.length <= 1) return [];
     const others = vehicles.filter((v) => v.id !== activeVehicle.id);
-    const otherReminders = computeVehicleReminders(others, logs).filter(
+    const otherReminders = computeVehicleReminders(others, logs, new Date(), reminderFilters).filter(
       (r) => r.status === 'overdue' || r.status === 'due_soon'
     );
     const grouped = new Map<
@@ -118,7 +147,7 @@ export function DashboardPage({
       grouped.set(r.vehicleId, existing);
     }
     return Array.from(grouped.values());
-  }, [vehicles, activeVehicle, logs]);
+  }, [vehicles, activeVehicle, logs, reminderFilters]);
 
   if (!activeVehicle) {
     return (
@@ -177,7 +206,7 @@ export function DashboardPage({
   const f2fPoints = computeFullToFullRefuelSeries(vehicleLogs);
   const latestEfficiencyPoint = f2fPoints[f2fPoints.length - 1];
 
-  const reminders = computeVehicleReminders([activeVehicle], logs);
+  const reminders = computeVehicleReminders([activeVehicle], logs, new Date(), reminderFilters);
   const recentLogs = vehicleLogs.slice(0, 3);
 
   const openQuickOdometer = () => {
@@ -196,6 +225,8 @@ export function DashboardPage({
         updatedAt: new Date().toISOString(),
       });
       setOdoModalOpen(false);
+    } catch {
+      // Error toast is displayed by parent handler
     } finally {
       setSavingOdo(false);
     }
@@ -225,7 +256,7 @@ export function DashboardPage({
           stnkModalType === 'stnk_plate' ? nextStnkDate : activeVehicle.stnkPlateRenewalDate,
         updatedAt: now,
       };
-      await onSaveVehicle(updatedVehicle);
+      await onSaveVehicle(updatedVehicle, { silent: true });
 
       if (stnkCost > 0) {
         await onSaveLog({
@@ -256,6 +287,11 @@ export function DashboardPage({
             : `5-Year Plate renewed until ${nextStnkDate}`,
       });
       setStnkModalType(null);
+    } catch (err) {
+      showToast({
+        message: err instanceof Error ? err.message : 'Failed to renew STNK',
+        variant: 'error',
+      });
     } finally {
       setSavingStnk(false);
     }
@@ -266,6 +302,30 @@ export function DashboardPage({
       openStnkRenew(rem.category);
     } else {
       onQuickLogCategory(rem.category);
+    }
+  };
+
+  const handleExportCalendar = (rem: ComputedReminder) => {
+    downloadReminderIcs(rem);
+    showToast({ message: `Calendar event downloaded for ${rem.title}` });
+  };
+
+  const handleSnooze = async (rem: ComputedReminder) => {
+    const until = addDaysToDateStr(toDateInputValue(), 7);
+    try {
+      await onSnoozeReminder(rem.id, until);
+      showToast({ message: `Snoozed "${rem.title}" for 7 days`, variant: 'info' });
+    } catch {
+      showToast({ message: 'Could not snooze reminder', variant: 'error' });
+    }
+  };
+
+  const handleDismiss = async (rem: ComputedReminder) => {
+    try {
+      await onDismissReminder(rem.id);
+      showToast({ message: `Dismissed "${rem.title}"`, variant: 'info' });
+    } catch {
+      showToast({ message: 'Could not dismiss reminder', variant: 'error' });
     }
   };
 
@@ -359,11 +419,16 @@ export function DashboardPage({
         </div>
       </div>
 
-      {/* KPI Strip */}
+      {/* Interactive KPI Strip */}
       <div className="grid grid-cols-2 gap-2.5">
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5">
-          <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-            Spent This Month
+        <button
+          type="button"
+          onClick={() => onOpenHistory('month')}
+          className="text-left rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 hover:border-emerald-500/40 active:scale-[0.99] transition-all"
+        >
+          <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 flex items-center justify-between">
+            <span>Spent This Month</span>
+            <ChevronRight className="w-3 h-3 text-slate-400" />
           </p>
           <p className="text-base font-extrabold text-slate-900 dark:text-slate-100 mt-1">
             {formatIDR(monthSpend)}
@@ -371,20 +436,25 @@ export function DashboardPage({
           <p className="text-[10px] text-slate-400 mt-0.5">
             {monthLogs.length} {monthLogs.length === 1 ? 'entry' : 'entries'}
           </p>
-        </div>
+        </button>
 
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5">
-          <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-            Latest Fuel Efficiency
+        <button
+          type="button"
+          onClick={onOpenAnalytics}
+          className="text-left rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 hover:border-emerald-500/40 active:scale-[0.99] transition-all"
+        >
+          <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 flex items-center justify-between">
+            <span>Latest Efficiency</span>
+            <ChevronRight className="w-3 h-3 text-slate-400" />
           </p>
           <p className="text-base font-extrabold text-emerald-600 dark:text-emerald-400 mt-1">
             {formatKmPerLiter(latestEfficiencyPoint?.kmPerLiter)}
           </p>
-          <p className="text-[10px] text-slate-400 mt-0.5">
+          <p className="text-[10px] text-slate-400 mt-0.5 truncate">
             {formatLitersPerKm(latestEfficiencyPoint?.litersPerKm)} •{' '}
             {formatCostPerKm(latestEfficiencyPoint?.costPerKm)}
           </p>
-        </div>
+        </button>
       </div>
 
       {/* Quick Log Shortcuts */}
@@ -418,24 +488,40 @@ export function DashboardPage({
 
       {/* Actionable Maintenance, Battery & STNK Reminders */}
       <div className="space-y-2">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
             <Bell className="w-3.5 h-3.5" />
             Reminders (Tap to Act)
           </h3>
-          <button
-            type="button"
-            onClick={onOpenGarage}
-            className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400"
-          >
-            Edit STNK
-          </button>
+          <div className="flex items-center gap-2.5">
+            {hasHiddenReminders && (
+              <button
+                type="button"
+                onClick={() => {
+                  void onRestoreReminders().then(() =>
+                    showToast({ message: 'Hidden reminders restored', variant: 'info' })
+                  );
+                }}
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400 hover:text-emerald-600"
+              >
+                <RotateCcw className="w-3 h-3" />
+                Restore
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onOpenGarage}
+              className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400"
+            >
+              Edit STNK
+            </button>
+          </div>
         </div>
 
         {reminders.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 text-center">
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              No reminders yet. Log an oil change, tire check, battery replacement, or set STNK
+              No active reminders. Log an oil change, tire check, battery replacement, or set STNK
               dates in Garage.
             </p>
             <button
@@ -452,35 +538,70 @@ export function DashboardPage({
             {reminders.map((rem) => {
               const highlight =
                 rem.status === 'overdue'
-                  ? 'border-rose-500/40 bg-rose-500/5 dark:bg-rose-500/10 hover:border-rose-500/60'
+                  ? 'border-rose-500/40 bg-rose-500/5 dark:bg-rose-500/10'
                   : rem.status === 'due_soon'
-                    ? 'border-amber-500/40 bg-amber-500/5 dark:bg-amber-500/10 hover:border-amber-500/60'
-                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-emerald-500/40';
+                    ? 'border-amber-500/40 bg-amber-500/5 dark:bg-amber-500/10'
+                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900';
               return (
-                <button
+                <div
                   key={rem.id}
-                  type="button"
-                  onClick={() => handleReminderClick(rem)}
-                  className={`w-full text-left flex items-center justify-between gap-2 rounded-2xl border p-3 transition-colors active:scale-[0.99] ${highlight}`}
+                  className={`rounded-2xl border overflow-hidden transition-colors ${highlight}`}
                 >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 shrink-0">
-                      <CategoryIcon category={rem.category} className="w-4 h-4" />
+                  <button
+                    type="button"
+                    onClick={() => handleReminderClick(rem)}
+                    className="w-full text-left flex items-center justify-between gap-2 p-3 hover:bg-black/[0.02] dark:hover:bg-white/[0.02] transition-colors"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 shrink-0">
+                        <CategoryIcon category={rem.category} className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                          {rem.title}
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          {rem.subtitle}
+                        </p>
+                      </div>
                     </div>
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
-                        {rem.title}
-                      </p>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                        {rem.subtitle}
-                      </p>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <ReminderBadge status={rem.status} />
+                      <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
                     </div>
+                  </button>
+                  <div className="flex items-center justify-end gap-1 px-3 py-1.5 border-t border-slate-200/60 dark:border-slate-800/80 text-[10px]">
+                    {(rem.nextDate || rem.estimatedDueDate) && (
+                      <button
+                        type="button"
+                        onClick={() => handleExportCalendar(rem)}
+                        className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800"
+                        title="Add reminder to calendar (.ics)"
+                      >
+                        <CalendarPlus className="w-3 h-3 text-emerald-500" />
+                        Calendar
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleSnooze(rem)}
+                      className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 font-semibold text-slate-500 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800"
+                      title="Snooze for 7 days"
+                    >
+                      <Clock className="w-3 h-3" />
+                      7d
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDismiss(rem)}
+                      className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 font-semibold text-slate-500 dark:text-slate-400 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400"
+                      title="Dismiss reminder"
+                    >
+                      <BellOff className="w-3 h-3" />
+                      Dismiss
+                    </button>
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <ReminderBadge status={rem.status} />
-                    <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
-                  </div>
-                </button>
+                </div>
               );
             })}
           </div>
@@ -496,7 +617,7 @@ export function DashboardPage({
             </h3>
             <button
               type="button"
-              onClick={onOpenHistory}
+              onClick={() => onOpenHistory('all')}
               className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 inline-flex items-center gap-0.5"
             >
               View all

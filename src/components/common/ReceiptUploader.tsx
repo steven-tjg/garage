@@ -7,12 +7,14 @@ interface ReceiptUploaderProps {
   value?: string;
   onChange: (dataUrl: string | undefined) => void;
   label?: string;
+  loading?: boolean;
 }
 
 export function ReceiptUploader({
   value,
   onChange,
   label = 'Receipt Photo (Optional)',
+  loading = false,
 }: ReceiptUploaderProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [compressing, setCompressing] = useState(false);
@@ -54,10 +56,15 @@ export function ReceiptUploader({
         <button
           type="button"
           onClick={() => inputRef.current?.click()}
-          disabled={compressing}
-          className="w-full flex items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 py-2.5 px-3 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-emerald-500 transition-colors"
+          disabled={compressing || loading}
+          className="w-full flex items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 py-2.5 px-3 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-emerald-500 transition-colors disabled:opacity-60"
         >
-          {compressing ? (
+          {loading ? (
+            <>
+              <Loader2 className="w-4 h-4 animate-spin text-emerald-500" />
+              Loading saved receipt...
+            </>
+          ) : compressing ? (
             <>
               <Loader2 className="w-4 h-4 animate-spin text-emerald-500" />
               Compressing receipt...

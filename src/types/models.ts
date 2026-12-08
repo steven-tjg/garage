@@ -83,9 +83,15 @@ export type MaintenanceCategory =
   | 'Car/Bike Wash'
   | 'Other';
 
+export interface ServiceLineItem {
+  name: string;
+  cost?: number;
+}
+
 export interface ServiceDetails {
   serviceCategory: MaintenanceCategory;
   workshopName?: string;
+  items?: ServiceLineItem[];
 }
 
 export interface ReminderTarget {
@@ -109,7 +115,10 @@ export interface LogEntry {
   odometer: number; // km
   totalCost: number; // IDR
   notes?: string;
+  /** Legacy inline receipt data URL (still supported for backwards compatibility and JSON backups). */
   receiptPhotoDataUrl?: string;
+  /** True when a receipt image is stored in the receipts subcollection or inline. */
+  hasReceipt?: boolean;
   details: LogDetails;
   reminder?: ReminderTarget;
   isSample?: boolean;
@@ -122,6 +131,8 @@ export interface UserPreferences {
   activeVehicleId: string | null;
   sampleDataEnabled: boolean;
   lastBackupAt?: string;
+  dismissedReminderIds?: string[];
+  snoozedReminders?: Record<string, string>; // reminderId -> YYYY-MM-DD
 }
 
 export type ReminderStatus = 'ok' | 'due_soon' | 'overdue';
@@ -139,6 +150,7 @@ export interface ComputedReminder {
   remainingKm?: number;
   nextDate?: string;
   remainingDays?: number;
+  estimatedDueDate?: string; // YYYY-MM-DD estimated from avg driving rate
   sourceLogId?: string;
 }
 

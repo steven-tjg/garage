@@ -4,20 +4,20 @@ An offline-first, mobile-first Progressive Web App for tracking fuel consumption
 
 ## Features
 
-- **Offline-first PWA:** Works offline at gas stations and workshops via Workbox service worker (`vite-plugin-pwa`) and Firestore `persistentLocalCache` after signing in.
+- **Offline-first PWA:** Works offline at gas stations and workshops via Workbox service worker (`vite-plugin-pwa`), PWA home-screen quick shortcuts (`Log Refuel`, `Log Oil Change`, `Log Service`), app badge overdue counters, and Firestore `persistentLocalCache`.
 - **Currency & Units:** Indonesian Rupiah (`Rp 150.000`) and Metric (`km`, `L`, `km/L`, `L/km`, `PSI`).
-- **Quick Logging (<15s):** Prominent floating `+` button for **Refuel**, **Oil Change**, **Tire & Nitrogen**, **Battery Replacement**, and **Regular Service**.
-- **Auto-Calculations & Validation:** Bi-directional `Price/L ↔ Total Paid ↔ Liters`, `km/L`, `L/km`, `IDR/km`, and odometer regression warnings.
-- **Reminders & STNK Tracker:** Upcoming and overdue alerts for Oil, Tire/Nitrogen, Battery replacement, Regular Service, Annual STNK Tax, and 5-Year Plate Renewal.
-- **Receipt Photos:** Client-side Canvas compression (~40–80 KB WebP/JPEG) so photos fit cleanly on Firebase's free Spark plan without Cloud Storage.
-- **Analytics & History:** Monthly spend and fuel efficiency trend charts, searchable/filterable log history, and multi-vehicle switching.
-- **JSON Backup & Sample Data:** Export/Import JSON backups and toggle sample Car & Motorbike data in Settings.
+- **Quick Logging (<15s):** Prominent floating `+` button for **Refuel**, **Oil Change**, **Tire & Nitrogen**, **Battery Replacement**, and **Regular Service** (including itemized workshop parts/tasks).
+- **Auto-Calculations & Validation:** Bi-directional `Price/L ↔ Total Paid ↔ Liters`, full-to-full `km/L`, `L/km`, `IDR/km`, and odometer regression warnings.
+- **Actionable Reminders & STNK Tracker:** Upcoming and overdue alerts for Oil, Tire/Nitrogen, Battery replacement, per-category Services, Annual STNK Tax, and 5-Year Plate Renewal — with estimated due dates from driving pace, `.ics` Calendar export, 7-day snooze, and dismiss/restore.
+- **Lazy-Loaded Receipt Photos:** Client-side Canvas compression with adaptive size caps stored in a dedicated `receipts` subcollection so photos stay fast on Firebase's free Spark plan without bloating log loads.
+- **Analytics & History:** Monthly spend, fuel efficiency & all-fill price trend charts, fuel grade comparison, side-by-side multi-vehicle comparison, paginated/filterable history, and CSV export.
+- **JSON Backup & Sample Data:** Export/Import full JSON backups (including receipts) and toggle sample Car & Motorbike data in Settings.
 
 ## Tech Stack
 
 - **Frontend:** React 19, TypeScript, Vite 6, Tailwind CSS v4, Lucide Icons
-- **Local Storage / Offline:** Dexie (IndexedDB), `vite-plugin-pwa` (Workbox)
-- **Cloud Sync & Auth:** Firebase Auth (Google & Email/Password, required on first load) & Cloud Firestore with persistent offline cache
+- **Offline & PWA:** `vite-plugin-pwa` (Workbox), Cloud Firestore `persistentLocalCache`
+- **Cloud Sync & Auth:** Firebase Auth (Google, Email/Password & Password Reset, required on first load) & Cloud Firestore
 - **Testing:** Vitest
 
 ## Local Development
@@ -40,7 +40,7 @@ npm run dev
 | `npm run dev` | Start the Vite development server |
 | `npm run build` | Type-check (`tsc -b`) and build production bundle to `dist/` |
 | `npm run preview` | Preview the production build locally |
-| `npm test` | Run unit tests with Vitest (`vitest run`) |
+| `npm test` | Run unit & component tests with Vitest (`vitest run`) |
 
 ## Environment Variables
 
@@ -60,13 +60,13 @@ Copy `.env.example` to `.env.local` and configure your Firebase project credenti
 
 1. Create a Firebase project at [console.firebase.google.com](https://console.firebase.google.com).
 2. Enable **Authentication** (Google and/or Email/Password) and **Cloud Firestore**.
-3. Copy `firestore.rules` into your Firestore Rules tab.
+3. Copy `firestore.rules` into your Firestore Rules tab (validates `vehicles`, `logs`, `receipts`, and `meta/preferences` per user).
 4. Copy `.env.example` to `.env.local` and fill in your `VITE_FIREBASE_*` keys.
 5. For GitHub Pages auth, add `<your-username>.github.io` under **Authentication → Settings → Authorized domains**.
 
 ## GitHub Pages Deployment
 
-Push to `main` — `.github/workflows/deploy.yml` automatically runs `npm ci`, `npm test`, builds with `VITE_BASE_PATH=/<repo-name>/`, and deploys `./dist` to GitHub Pages. Add your `VITE_FIREBASE_*` keys as GitHub Repository Secrets if using Firebase cloud sync.
+Push to `master` — `.github/workflows/deploy.yml` runs `npm ci`, `npm test`, builds with `VITE_BASE_PATH=/<repo-name>/`, and deploys `./dist` to GitHub Pages. Pull requests against `master` automatically run tests and production build verification. Add your `VITE_FIREBASE_*` keys as GitHub Repository Secrets.
 
 ## Project Structure
 
@@ -74,18 +74,18 @@ Push to `main` — `.github/workflows/deploy.yml` automatically runs `npm ci`, `
 ├── .github/workflows/deploy.yml   # GitHub Pages CI/CD workflow
 ├── public/                        # Static icons and favicon
 ├── src/
-│   ├── app/                       # App shell & navigation
+│   ├── app/                       # App shell, code-split routing & shortcuts
 │   ├── components/                # Charts, common UI, layout, and logging forms
 │   ├── config/                    # Firebase initialization
-│   ├── hooks/                     # Auth, PWA install, theme, and vehicle data hooks
+│   ├── hooks/                     # Auth, modal stack, PWA, theme, toast, data hooks
 │   ├── pages/                     # Dashboard, Analytics, History, Garage, Settings, Auth
-│   ├── services/                  # Local (Dexie), Firestore, backup, and seed services
+│   ├── services/                  # Firestore repo, backup, CSV & .ics calendar export, seed
 │   ├── types/                     # TypeScript domain models
 │   └── utils/                     # Calculations, formatting, validation, image compression
 ├── .env.example                   # Environment variable template
-├── firestore.rules                # Firestore security rules
+├── firestore.rules                # Validated Firestore security rules
 ├── index.html                     # HTML entry point
 ├── package.json                   # Dependencies and npm scripts
 ├── tsconfig.json                  # TypeScript configuration
-└── vite.config.ts                 # Vite & PWA configuration
+└── vite.config.ts                 # Vite, chunk splitting & PWA configuration
 ```

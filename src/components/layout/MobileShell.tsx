@@ -1,18 +1,20 @@
 import type { ReactNode } from 'react';
-import { Cloud, CloudOff, HardDrive, WifiOff } from 'lucide-react';
+import { AlertCircle, Cloud, CloudOff, RotateCcw, WifiOff } from 'lucide-react';
 import { usePwaInstall } from '../../hooks/usePwaInstall';
 import { PwaUpdateBanner } from '../common/PwaUpdateBanner';
 
 interface MobileShellProps {
   children: ReactNode;
-  syncMode: 'firebase' | 'local';
+  syncError?: string | null;
+  onRetrySync?: () => void;
   headerSlot?: ReactNode;
   bottomNav: ReactNode;
 }
 
 export function MobileShell({
   children,
-  syncMode,
+  syncError,
+  onRetrySync,
   headerSlot,
   bottomNav,
 }: MobileShellProps) {
@@ -44,24 +46,40 @@ export function MobileShell({
                   <WifiOff className="w-3 h-3" />
                   Offline
                 </span>
-              ) : syncMode === 'firebase' ? (
+              ) : syncError ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/15 px-2.5 py-1 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                  <AlertCircle className="w-3 h-3" />
+                  Sync Error
+                </span>
+              ) : (
                 <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
                   <Cloud className="w-3 h-3" />
                   Synced
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1 rounded-full bg-slate-200/80 dark:bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-slate-600 dark:text-slate-300">
-                  <HardDrive className="w-3 h-3" />
-                  Local
                 </span>
               )}
             </div>
           </div>
 
-          {!isOnline && syncMode === 'firebase' && (
+          {!isOnline && (
             <div className="mt-2 flex items-center gap-1.5 rounded-lg bg-amber-500/10 border border-amber-500/20 px-2.5 py-1 text-[11px] text-amber-700 dark:text-amber-300">
               <CloudOff className="w-3.5 h-3.5 shrink-0" />
               Offline mode active — new logs save locally and sync automatically.
+            </div>
+          )}
+
+          {syncError && (
+            <div className="mt-2 flex items-center justify-between gap-2 rounded-lg bg-rose-500/10 border border-rose-500/25 px-2.5 py-1.5 text-[11px] text-rose-700 dark:text-rose-300">
+              <span className="truncate">{syncError}</span>
+              {onRetrySync && (
+                <button
+                  type="button"
+                  onClick={onRetrySync}
+                  className="inline-flex items-center gap-1 rounded-md bg-rose-600 px-2 py-0.5 text-[10px] font-bold text-white shrink-0"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  Retry
+                </button>
+              )}
             </div>
           )}
 

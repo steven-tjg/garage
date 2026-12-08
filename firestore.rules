@@ -1,8 +1,50 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    match /users/{userId}/{document=**} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
+    function isOwner(userId) {
+      return request.auth != null && request.auth.uid == userId;
+    }
+
+    function isValidVehicle(data) {
+      return data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 120
+        && data.type in ['car', 'motorbike']
+        && data.currentOdometer is number && data.currentOdometer >= 0;
+    }
+
+    function isValidLog(data) {
+      return data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.vehicleId is string && data.vehicleId.size() > 0 && data.vehicleId.size() <= 128
+        && data.category in ['refuel', 'oil', 'tire', 'battery', 'service']
+        && data.date is string && data.date.size() >= 10 && data.date.size() <= 40
+        && data.odometer is number && data.odometer >= 0
+        && data.totalCost is number && data.totalCost >= 0
+        && data.details is map;
+    }
+
+    function isValidReceipt(data) {
+      return data.dataUrl is string
+        && data.dataUrl.size() > 0
+        && data.dataUrl.size() <= 900000;
+    }
+
+    match /users/{userId}/vehicles/{vehicleId} {
+      allow read, delete: if isOwner(userId);
+      allow create, update: if isOwner(userId) && isValidVehicle(request.resource.data);
+    }
+
+    match /users/{userId}/logs/{logId} {
+      allow read, delete: if isOwner(userId);
+      allow create, update: if isOwner(userId) && isValidLog(request.resource.data);
+    }
+
+    match /users/{userId}/receipts/{receiptId} {
+      allow read, delete: if isOwner(userId);
+      allow create, update: if isOwner(userId) && isValidReceipt(request.resource.data);
+    }
+
+    match /users/{userId}/meta/preferences {
+      allow read, write: if isOwner(userId);
     }
   }
 }

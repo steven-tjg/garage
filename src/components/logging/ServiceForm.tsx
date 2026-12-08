@@ -1,13 +1,19 @@
-import { useMemo, useState, type FormEvent } from 'react';
-import { AlertTriangle, Bell } from 'lucide-react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { AlertTriangle, Bell, ListPlus, Plus, Trash2 } from 'lucide-react';
 import type {
   LogEntry,
   MaintenanceCategory,
   ServiceDetails,
+  ServiceLineItem,
   Vehicle,
 } from '../../types/models';
 import { getRecentWorkshops } from '../../utils/calculations';
-import { addMonthsToDateStr, toLocalDateTimeInputValue } from '../../utils/format';
+import {
+  addMonthsToDateStr,
+  formatIDR,
+  parseDigitString,
+  toLocalDateTimeInputValue,
+} from '../../utils/format';
 import { validateOdometerReading } from '../../utils/validation';
 import { CurrencyInput } from '../common/CurrencyInput';
 import { ReceiptUploader } from '../common/ReceiptUploader';
@@ -26,7 +32,9 @@ interface ServiceFormProps {
   logs: LogEntry[];
   editingLog?: LogEntry | null;
   prefillLog?: LogEntry | null;
-  onSave: (log: LogEntry) => Promise<void>;
+  initialReceipt?: string;
+  loadingReceipt?: boolean;
+  onSave: (log: LogEntry, receiptOverride?: string | null) => Promise<void>;
   onCancel: () => void;
 }
 
@@ -35,6 +43,8 @@ export function ServiceForm({
   logs,
   editingLog,
   prefillLog,
+  initialReceipt,
+  loadingReceipt = false,
   onSave,
   onCancel,
 }: ServiceFormProps) {
@@ -53,10 +63,19 @@ export function ServiceForm({
   );
   const [workshopName, setWorkshopName] = useState(existing?.workshopName ?? '');
   const [totalCost, setTotalCost] = useState<number>(sourceLog?.totalCost ?? 0);
+  const [items, setItems] = useState<ServiceLineItem[]>(existing?.items ?? []);
+  const [showItems, setShowItems] = useState<boolean>(Boolean(existing?.items?.length));
   const [notes, setNotes] = useState(sourceLog?.notes ?? '');
   const [receiptPhotoDataUrl, setReceiptPhotoDataUrl] = useState<string | undefined>(
-    editingLog?.receiptPhotoDataUrl
+    initialReceipt ?? editingLog?.receiptPhotoDataUrl
   );
+  const [receiptTouched, setReceiptTouched] = useState(false);
+
+  useEffect(() => {
+    if (!receiptTouched) {
+      setReceiptPhotoDataUrl(initialReceipt ?? editingLog?.receiptPhotoDataUrl);
+    }
+  }, [initialReceipt, editingLog?.receiptPhotoDataUrl, receiptTouched]);
 
   const [enableReminder, setEnableReminder] = useState<boolean>(
     Boolean(editingLog?.reminder)
@@ -79,9 +98,27 @@ export function ServiceForm({
     [logs, vehicle.id]
   );
 
+  const itemsCostSum = useMemo(
+    () => items.reduce((sum, item) => sum + (item.cost || 0), 0),
+    [items]
+  );
+
   const odoValidation = editingLog
     ? { hasWarning: false }
     : validateOdometerReading(odometer, vehicle.currentOdometer, 'vehicle odometer');
+
+  const addLineItem = () => {
+    setShowItems(true);
+    setItems((prev) => [...prev, { name: '', cost: undefined }]);
+  };
+
+  const updateLineItem = (idx: number, patch: Partial<ServiceLineItem>) => {
+    setItems((prev) => prev.map((it, i) => (i === idx ? { ...it, ...patch } : it)));
+  };
+
+  const removeLineItem = (idx: number) => {
+    setItems((prev) => prev.filter((_, i) => i !== idx));
+  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -90,6 +127,13 @@ export function ServiceForm({
     try {
       const now = new Date().toISOString();
       const parsedNextOdo = Number.parseInt(nextOdometer, 10);
+      const cleanedItems = items
+        .map((it) => ({
+          name: it.name.trim(),
+          cost: it.cost && it.cost > 0 ? it.cost : undefined,
+        }))
+        .filter((it) => it.name.length > 0);
+
       const entry: LogEntry = {
         id: editingLog?.id ?? crypto.randomUUID(),
         vehicleId: vehicle.id,
@@ -98,10 +142,13 @@ export function ServiceForm({
         odometer,
         totalCost,
         notes: notes.trim() || undefined,
-        receiptPhotoDataUrl,
+        hasReceipt: receiptTouched
+          ? Boolean(receiptPhotoDataUrl)
+          : Boolean(editingLog?.hasReceipt || receiptPhotoDataUrl),
         details: {
           serviceCategory,
           workshopName: workshopName.trim() || undefined,
+          items: cleanedItems.length > 0 ? cleanedItems : undefined,
         },
         reminder:
           enableReminder && (nextDate || parsedNextOdo > 0)
@@ -115,7 +162,8 @@ export function ServiceForm({
         createdAt: editingLog?.createdAt ?? now,
         updatedAt: now,
       };
-      await onSave(entry);
+      const receiptOverride = receiptTouched ? (receiptPhotoDataUrl ?? null) : undefined;
+      await onSave(entry, receiptOverride);
     } finally {
       setSaving(false);
     }
@@ -235,15 +283,87 @@ export function ServiceForm({
         </div>
       </div>
 
+      {/* Multi-item workshop invoice breakdown */}
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              if (!showItems && items.length === 0) {
+                addLineItem();
+              } else {
+                setShowItems((v) => !v);
+              }
+            }}
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200"
+          >
+            <ListPlus className="w-3.5 h-3.5 text-violet-500" />
+            Itemized Parts / Tasks ({items.length})
+          </button>
+          {itemsCostSum > 0 && itemsCostSum !== totalCost && (
+            <button
+              type="button"
+              onClick={() => setTotalCost(itemsCostSum)}
+              className="rounded-lg bg-violet-500/15 px-2 py-0.5 text-[10px] font-bold text-violet-700 dark:text-violet-300"
+            >
+              Use sum ({formatIDR(itemsCostSum)})
+            </button>
+          )}
+        </div>
+
+        {showItems && (
+          <div className="space-y-2 pt-1">
+            {items.map((item, idx) => (
+              <div key={idx} className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={item.name}
+                  onChange={(e) => updateLineItem(idx, { name: e.target.value })}
+                  placeholder="Part or labor (e.g., Brake pads)"
+                  className="flex-1 min-w-0 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
+                />
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={item.cost ? item.cost.toLocaleString('id-ID') : ''}
+                  onChange={(e) => {
+                    const parsed = parseDigitString(e.target.value);
+                    updateLineItem(idx, { cost: parsed > 0 ? parsed : undefined });
+                  }}
+                  placeholder="Rp"
+                  className="w-24 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2 py-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100"
+                />
+                <button
+                  type="button"
+                  onClick={() => removeLineItem(idx)}
+                  aria-label="Remove item"
+                  className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ))}
+            <button
+              type="button"
+              onClick={addLineItem}
+              className="inline-flex items-center gap-1 text-[11px] font-semibold text-violet-600 dark:text-violet-400"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Add part / task
+            </button>
+          </div>
+        )}
+      </div>
+
       <div>
         <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-          Itemized / General Notes
+          General Notes
         </label>
         <textarea
           rows={2}
           value={notes}
           onChange={(e) => setNotes(e.target.value)}
-          placeholder="e.g., Brake pads, cabin filter, CVT cleaning..."
+          placeholder="e.g., Mechanic noted rear pads have ~5,000 km left..."
           className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
         />
       </div>
@@ -296,7 +416,14 @@ export function ServiceForm({
         )}
       </div>
 
-      <ReceiptUploader value={receiptPhotoDataUrl} onChange={setReceiptPhotoDataUrl} />
+      <ReceiptUploader
+        value={receiptPhotoDataUrl}
+        loading={loadingReceipt && !receiptTouched}
+        onChange={(val) => {
+          setReceiptTouched(true);
+          setReceiptPhotoDataUrl(val);
+        }}
+      />
 
       <div className="flex gap-2 pt-2">
         <button

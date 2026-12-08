@@ -1,4 +1,7 @@
-import type { BackupPayload, LogEntry, UserPreferences, Vehicle } from '../types/models';
+import type { BackupPayload, LogCategory, LogEntry, UserPreferences, Vehicle } from '../types/models';
+
+const VALID_CATEGORIES = new Set<LogCategory>(['refuel', 'oil', 'tire', 'battery', 'service']);
+const VALID_VEHICLE_TYPES = new Set(['car', 'motorbike']);
 
 export function createBackupPayload(
   vehicles: Vehicle[],
@@ -37,18 +40,44 @@ export function parseBackupJson(raw: string): BackupPayload {
   }
 
   for (const v of obj.vehicles) {
-    if (!v || typeof v !== 'object' || typeof (v as Vehicle).id !== 'string' || typeof (v as Vehicle).name !== 'string') {
+    if (!v || typeof v !== 'object') {
+      throw new Error('Invalid vehicle record detected in backup.');
+    }
+    const veh = v as Partial<Vehicle>;
+    if (
+      typeof veh.id !== 'string' ||
+      !veh.id.trim() ||
+      typeof veh.name !== 'string' ||
+      !veh.name.trim() ||
+      !VALID_VEHICLE_TYPES.has(String(veh.type)) ||
+      typeof veh.currentOdometer !== 'number' ||
+      !Number.isFinite(veh.currentOdometer) ||
+      veh.currentOdometer < 0
+    ) {
       throw new Error('Invalid vehicle record detected in backup.');
     }
   }
 
   for (const l of obj.logs) {
+    if (!l || typeof l !== 'object') {
+      throw new Error('Invalid log entry detected in backup.');
+    }
+    const entry = l as Partial<LogEntry>;
     if (
-      !l ||
-      typeof l !== 'object' ||
-      typeof (l as LogEntry).id !== 'string' ||
-      typeof (l as LogEntry).vehicleId !== 'string' ||
-      typeof (l as LogEntry).category !== 'string'
+      typeof entry.id !== 'string' ||
+      !entry.id.trim() ||
+      typeof entry.vehicleId !== 'string' ||
+      !entry.vehicleId.trim() ||
+      typeof entry.category !== 'string' ||
+      !VALID_CATEGORIES.has(entry.category as LogCategory) ||
+      typeof entry.date !== 'string' ||
+      !entry.date.trim() ||
+      typeof entry.odometer !== 'number' ||
+      !Number.isFinite(entry.odometer) ||
+      typeof entry.totalCost !== 'number' ||
+      !Number.isFinite(entry.totalCost) ||
+      !entry.details ||
+      typeof entry.details !== 'object'
     ) {
       throw new Error('Invalid log entry detected in backup.');
     }

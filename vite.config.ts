@@ -7,6 +7,17 @@ const basePath = process.env.VITE_BASE_PATH || './';
 
 export default defineConfig({
   base: basePath,
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          'firebase-core': ['firebase/app', 'firebase/auth'],
+          'firebase-firestore': ['firebase/firestore'],
+          icons: ['lucide-react'],
+        },
+      },
+    },
+  },
   plugins: [
     react(),
     tailwindcss(),
@@ -24,6 +35,29 @@ export default defineConfig({
         orientation: 'portrait',
         start_url: '.',
         scope: '.',
+        shortcuts: [
+          {
+            name: 'Log Refuel',
+            short_name: 'Refuel',
+            description: 'Quickly record a fuel fill-up',
+            url: './?action=refuel',
+            icons: [{ src: 'icons/icon-192.png', sizes: '192x192' }],
+          },
+          {
+            name: 'Log Oil Change',
+            short_name: 'Oil',
+            description: 'Record an engine oil change',
+            url: './?action=oil',
+            icons: [{ src: 'icons/icon-192.png', sizes: '192x192' }],
+          },
+          {
+            name: 'Log Service',
+            short_name: 'Service',
+            description: 'Record workshop maintenance',
+            url: './?action=service',
+            icons: [{ src: 'icons/icon-192.png', sizes: '192x192' }],
+          },
+        ],
         icons: [
           {
             src: 'icons/icon-192.png',

@@ -9,6 +9,7 @@ import type {
   ServiceDetails,
   Vehicle,
 } from '../types/models';
+import { addDaysToDateStr, toDateInputValue } from './format';
 
 export interface RefuelCalculationInput {
   pricePerLiter: number;
@@ -97,7 +98,11 @@ export function computeRefuelEfficiency(
   return result;
 }
 
-export function getLatestRefuelOdometer(logs: LogEntry[], vehicleId: string, fallback: number): number {
+export function getLatestRefuelOdometer(
+  logs: LogEntry[],
+  vehicleId: string,
+  fallback: number
+): number {
   const refuels = logs
     .filter((l) => l.vehicleId === vehicleId && l.category === 'refuel')
     .sort((a, b) => b.date.localeCompare(a.date) || b.odometer - a.odometer);
@@ -184,30 +189,81 @@ export function evaluateReminderStatus(
   return { status, remainingKm, remainingDays };
 }
 
+/**
+ * Estimates average daily kilometers driven for a vehicle from its chronological log history.
+ * Returns null if insufficient span (< 7 days or <= 0 km).
+ */
+export function estimateAverageDailyKm(vehicleLogs: LogEntry[]): number | null {
+  const valid = vehicleLogs
+    .filter((l) => Number.isFinite(l.odometer) && l.odometer > 0 && l.date)
+    .slice()
+    .sort((a, b) => a.date.localeCompare(b.date) || a.odometer - b.odometer);
+
+  if (valid.length < 2) return null;
+
+  const first = valid[0];
+  const last = valid[valid.length - 1];
+  const firstMs = new Date(first.date).getTime();
+  const lastMs = new Date(last.date).getTime();
+  if (!Number.isFinite(firstMs) || !Number.isFinite(lastMs)) return null;
+
+  const days = (lastMs - firstMs) / (1000 * 60 * 60 * 24);
+  const kmDelta = last.odometer - first.odometer;
+  if (days < 7 || kmDelta <= 0) return null;
+
+  return kmDelta / days;
+}
+
+export interface ReminderFilterOptions {
+  dismissedIds?: string[];
+  snoozedUntil?: Record<string, string>;
+}
+
 export function computeVehicleReminders(
   vehicles: Vehicle[],
   logs: LogEntry[],
-  today: Date = new Date()
+  today: Date = new Date(),
+  filterOptions?: ReminderFilterOptions
 ): ComputedReminder[] {
   const reminders: ComputedReminder[] = [];
+  const todayStr = toDateInputValue(today);
+  const dismissedSet = new Set(filterOptions?.dismissedIds ?? []);
+  const snoozedMap = filterOptions?.snoozedUntil ?? {};
+
+  const isHidden = (id: string): boolean => {
+    if (dismissedSet.has(id)) return true;
+    const snoozeUntil = snoozedMap[id];
+    if (snoozeUntil && snoozeUntil > todayStr) return true;
+    return false;
+  };
 
   for (const vehicle of vehicles) {
     const vehicleLogs = logs
       .filter((l) => l.vehicleId === vehicle.id)
       .sort((a, b) => b.date.localeCompare(a.date));
 
-    // Take the latest log with a reminder per category (oil, tire, battery, service)
-    const latestByCategory = new Map<string, LogEntry>();
+    const avgDailyKm = estimateAverageDailyKm(vehicleLogs);
+
+    // Take the latest log with a reminder per category, keying service logs by serviceCategory
+    // so e.g. Brakes and Periodic Service reminders do not overwrite each other.
+    const latestBySlot = new Map<string, LogEntry>();
     for (const log of vehicleLogs) {
       if (log.reminder && (log.reminder.nextOdometer || log.reminder.nextDate)) {
-        if (!latestByCategory.has(log.category)) {
-          latestByCategory.set(log.category, log);
+        const slotKey =
+          log.category === 'service'
+            ? `service:${(log.details as ServiceDetails).serviceCategory || 'Other'}`
+            : log.category;
+        if (!latestBySlot.has(slotKey)) {
+          latestBySlot.set(slotKey, log);
         }
       }
     }
 
-    for (const log of latestByCategory.values()) {
+    for (const log of latestBySlot.values()) {
       if (!log.reminder) continue;
+      const reminderId = `log-${log.id}`;
+      if (isHidden(reminderId)) continue;
+
       const warnDays = log.category === 'battery' ? 30 : 7;
       const evalRes = evaluateReminderStatus(
         vehicle,
@@ -216,6 +272,19 @@ export function computeVehicleReminders(
         warnDays,
         today
       );
+
+      let estimatedDueDate: string | undefined;
+      if (
+        evalRes.remainingKm !== undefined &&
+        evalRes.remainingKm > 0 &&
+        avgDailyKm &&
+        avgDailyKm > 0
+      ) {
+        const estDays = Math.min(Math.round(evalRes.remainingKm / avgDailyKm), 3650);
+        if (estDays > 0) {
+          estimatedDueDate = addDaysToDateStr(todayStr, estDays);
+        }
+      }
 
       const parts: string[] = [];
       if (evalRes.remainingKm !== undefined) {
@@ -233,10 +302,12 @@ export function computeVehicleReminders(
               ? 'Due today'
               : `${evalRes.remainingDays} days left`
         );
+      } else if (estimatedDueDate) {
+        parts.push(`est. ${estimatedDueDate}`);
       }
 
       reminders.push({
-        id: `log-${log.id}`,
+        id: reminderId,
         vehicleId: vehicle.id,
         vehicleName: vehicle.name,
         vehicleType: vehicle.type,
@@ -248,60 +319,73 @@ export function computeVehicleReminders(
         remainingKm: evalRes.remainingKm,
         nextDate: log.reminder.nextDate,
         remainingDays: evalRes.remainingDays,
+        estimatedDueDate,
         sourceLogId: log.id,
       });
     }
 
     // Annual STNK Tax
     if (vehicle.stnkAnnualDueDate) {
-      const evalRes = evaluateReminderStatus(vehicle, undefined, vehicle.stnkAnnualDueDate, 30, today);
-      const d = evalRes.remainingDays ?? 0;
-      reminders.push({
-        id: `stnk-annual-${vehicle.id}`,
-        vehicleId: vehicle.id,
-        vehicleName: vehicle.name,
-        vehicleType: vehicle.type,
-        category: 'stnk_annual',
-        title: 'Annual STNK Tax',
-        subtitle:
-          d < 0
-            ? `Overdue by ${Math.abs(d)} days`
-            : d === 0
-              ? 'Due today'
-              : `${d} days left (${vehicle.stnkAnnualDueDate})`,
-        status: evalRes.status,
-        nextDate: vehicle.stnkAnnualDueDate,
-        remainingDays: d,
-      });
+      const reminderId = `stnk-annual-${vehicle.id}`;
+      if (!isHidden(reminderId)) {
+        const evalRes = evaluateReminderStatus(
+          vehicle,
+          undefined,
+          vehicle.stnkAnnualDueDate,
+          30,
+          today
+        );
+        const d = evalRes.remainingDays ?? 0;
+        reminders.push({
+          id: reminderId,
+          vehicleId: vehicle.id,
+          vehicleName: vehicle.name,
+          vehicleType: vehicle.type,
+          category: 'stnk_annual',
+          title: 'Annual STNK Tax',
+          subtitle:
+            d < 0
+              ? `Overdue by ${Math.abs(d)} days`
+              : d === 0
+                ? 'Due today'
+                : `${d} days left (${vehicle.stnkAnnualDueDate})`,
+          status: evalRes.status,
+          nextDate: vehicle.stnkAnnualDueDate,
+          remainingDays: d,
+        });
+      }
     }
 
     // 5-Year Plate Renewal
     if (vehicle.stnkPlateRenewalDate) {
-      const evalRes = evaluateReminderStatus(
-        vehicle,
-        undefined,
-        vehicle.stnkPlateRenewalDate,
-        45,
-        today
-      );
-      const d = evalRes.remainingDays ?? 0;
-      reminders.push({
-        id: `stnk-plate-${vehicle.id}`,
-        vehicleId: vehicle.id,
-        vehicleName: vehicle.name,
-        vehicleType: vehicle.type,
-        category: 'stnk_plate',
-        title: '5-Year Plate & STNK Renewal',
-        subtitle:
-          d < 0
-            ? `Overdue by ${Math.abs(d)} days`
-            : d === 0
-              ? 'Due today'
-              : `${d} days left (${vehicle.stnkPlateRenewalDate})`,
-        status: evalRes.status,
-        nextDate: vehicle.stnkPlateRenewalDate,
-        remainingDays: d,
-      });
+      const reminderId = `stnk-plate-${vehicle.id}`;
+      if (!isHidden(reminderId)) {
+        const evalRes = evaluateReminderStatus(
+          vehicle,
+          undefined,
+          vehicle.stnkPlateRenewalDate,
+          45,
+          today
+        );
+        const d = evalRes.remainingDays ?? 0;
+        reminders.push({
+          id: reminderId,
+          vehicleId: vehicle.id,
+          vehicleName: vehicle.name,
+          vehicleType: vehicle.type,
+          category: 'stnk_plate',
+          title: '5-Year Plate & STNK Renewal',
+          subtitle:
+            d < 0
+              ? `Overdue by ${Math.abs(d)} days`
+              : d === 0
+                ? 'Due today'
+                : `${d} days left (${vehicle.stnkPlateRenewalDate})`,
+          status: evalRes.status,
+          nextDate: vehicle.stnkPlateRenewalDate,
+          remainingDays: d,
+        });
+      }
     }
   }
 
@@ -365,9 +449,11 @@ export function computeFullToFullRefuelSeries(refuelLogs: LogEntry[]): FullToFul
       const startOdo =
         pendingCount > 0
           ? (lastFullOdometer ?? pendingStartOdometer ?? d.previousOdometer)
-          : d.previousOdometer > 0
-            ? d.previousOdometer
-            : (lastFullOdometer ?? 0);
+          : lastFullOdometer !== null
+            ? lastFullOdometer
+            : d.previousOdometer > 0
+              ? d.previousOdometer
+              : 0;
 
       const combinedLiters = Number((pendingLiters + (d.liters || 0)).toFixed(2));
       const combinedCost = pendingCost + (log.totalCost || 0);
@@ -428,6 +514,153 @@ export function computeFullToFullRefuelSeries(refuelLogs: LogEntry[]): FullToFul
   return results.sort((a, b) => a.date.localeCompare(b.date) || a.log.odometer - b.log.odometer);
 }
 
+/**
+ * Lookup map of dynamically computed full-to-full metrics by log ID so History cards
+ * always stay consistent with Analytics after edits, deletions, or backdated entries.
+ */
+export function buildRefuelMetricsMap(logs: LogEntry[]): Map<string, FullToFullPoint> {
+  const points = computeFullToFullRefuelSeries(logs);
+  return new Map(points.map((p) => [p.id, p]));
+}
+
+export interface FuelPricePoint {
+  id: string;
+  date: string;
+  fuelType: string;
+  pricePerLiter: number;
+  liters: number;
+  totalCost: number;
+}
+
+/**
+ * Chronological price/liter series across ALL refuels (including partial and first fills).
+ */
+export function computeFuelPriceSeries(refuelLogs: LogEntry[]): FuelPricePoint[] {
+  return refuelLogs
+    .filter((l) => l.category === 'refuel' && (l.details as RefuelDetails).pricePerLiter > 0)
+    .slice()
+    .sort((a, b) => a.date.localeCompare(b.date) || a.odometer - b.odometer)
+    .map((l) => {
+      const d = l.details as RefuelDetails;
+      return {
+        id: l.id,
+        date: l.date,
+        fuelType: d.fuelType,
+        pricePerLiter: d.pricePerLiter,
+        liters: d.liters,
+        totalCost: l.totalCost,
+      };
+    });
+}
+
+export interface FuelGradeStat {
+  fuelType: string;
+  fillCount: number;
+  totalDistance: number;
+  totalLiters: number;
+  totalCost: number;
+  avgKmPerLiter: number;
+  avgCostPerKm: number;
+  avgPricePerLiter: number;
+}
+
+export function computeFuelGradeComparison(points: FullToFullPoint[]): FuelGradeStat[] {
+  const map = new Map<
+    string,
+    { fills: number; dist: number; liters: number; cost: number; priceSum: number }
+  >();
+
+  for (const p of points) {
+    const key = p.fuelType.trim() || 'Unknown';
+    const cur = map.get(key) ?? { fills: 0, dist: 0, liters: 0, cost: 0, priceSum: 0 };
+    cur.fills += 1;
+    cur.dist += p.distanceDriven;
+    cur.liters += p.liters;
+    cur.cost += p.totalCost;
+    cur.priceSum += p.pricePerLiter;
+    map.set(key, cur);
+  }
+
+  return Array.from(map.entries())
+    .filter(([, s]) => s.dist > 0 && s.liters > 0)
+    .map(([fuelType, s]) => ({
+      fuelType,
+      fillCount: s.fills,
+      totalDistance: s.dist,
+      totalLiters: Number(s.liters.toFixed(1)),
+      totalCost: s.cost,
+      avgKmPerLiter: Number((s.dist / s.liters).toFixed(2)),
+      avgCostPerKm: Math.round(s.cost / s.dist),
+      avgPricePerLiter: Math.round(s.priceSum / s.fills),
+    }))
+    .sort((a, b) => b.avgKmPerLiter - a.avgKmPerLiter);
+}
+
+export interface VehicleComparisonRow {
+  vehicle: Vehicle;
+  totalSpend: number;
+  fuelSpend: number;
+  maintenanceSpend: number;
+  totalLiters: number;
+  trackedDistance: number;
+  avgKmPerLiter?: number;
+  avgFuelCostPerKm?: number;
+  totalCostPerKm?: number;
+  logCount: number;
+}
+
+export function computeVehicleComparison(
+  vehicles: Vehicle[],
+  scopedLogs: LogEntry[],
+  allLogs: LogEntry[] = scopedLogs
+): VehicleComparisonRow[] {
+  const scopedIds = new Set(scopedLogs.map((l) => l.id));
+
+  return vehicles.map((vehicle) => {
+    const vScoped = scopedLogs.filter((l) => l.vehicleId === vehicle.id);
+    const vAllRefuels = allLogs.filter((l) => l.vehicleId === vehicle.id && l.category === 'refuel');
+    const vF2f = computeFullToFullRefuelSeries(vAllRefuels).filter((p) => scopedIds.has(p.id));
+
+    let totalSpend = 0;
+    let fuelSpend = 0;
+    let maintenanceSpend = 0;
+    let totalLiters = 0;
+
+    for (const l of vScoped) {
+      const cost = l.totalCost || 0;
+      totalSpend += cost;
+      if (l.category === 'refuel') {
+        fuelSpend += cost;
+        totalLiters += (l.details as RefuelDetails).liters || 0;
+      } else {
+        maintenanceSpend += cost;
+      }
+    }
+
+    let trackedDistance = 0;
+    let trackedLiters = 0;
+    let trackedFuelCost = 0;
+    for (const p of vF2f) {
+      trackedDistance += p.distanceDriven;
+      trackedLiters += p.liters;
+      trackedFuelCost += p.totalCost;
+    }
+
+    return {
+      vehicle,
+      totalSpend,
+      fuelSpend,
+      maintenanceSpend,
+      totalLiters: Number(totalLiters.toFixed(1)),
+      trackedDistance,
+      avgKmPerLiter: trackedLiters > 0 ? Number((trackedDistance / trackedLiters).toFixed(2)) : undefined,
+      avgFuelCostPerKm: trackedDistance > 0 ? Math.round(trackedFuelCost / trackedDistance) : undefined,
+      totalCostPerKm: trackedDistance > 0 ? Math.round(totalSpend / trackedDistance) : undefined,
+      logCount: vScoped.length,
+    };
+  });
+}
+
 export function reconcileVehicleOdometer(
   vehicle: Vehicle,
   previousLog: LogEntry | null,
@@ -448,7 +681,10 @@ export function reconcileVehicleOdometer(
     if (nextLog.odometer > vehicle.currentOdometer) {
       return nextLog.odometer;
     }
-    if (previousLog.odometer === vehicle.currentOdometer && nextLog.odometer < previousLog.odometer) {
+    if (
+      previousLog.odometer === vehicle.currentOdometer &&
+      nextLog.odometer < previousLog.odometer
+    ) {
       const maxRemaining = otherLogs.reduce((m, l) => Math.max(m, l.odometer), nextLog.odometer);
       return maxRemaining !== vehicle.currentOdometer ? maxRemaining : null;
     }
@@ -480,11 +716,17 @@ export function getLastLogByCategory(
 export function getRecentWorkshops(logs: LogEntry[], vehicleId?: string, limit = 6): string[] {
   const seen = new Set<string>();
   const sorted = logs
-    .filter((l) => (!vehicleId || l.vehicleId === vehicleId) && (l.category === 'oil' || l.category === 'battery' || l.category === 'service'))
+    .filter(
+      (l) =>
+        (!vehicleId || l.vehicleId === vehicleId) &&
+        (l.category === 'oil' || l.category === 'battery' || l.category === 'service')
+    )
     .sort((a, b) => b.date.localeCompare(a.date));
 
   for (const log of sorted) {
-    const ws = (log.details as OilChangeDetails | BatteryDetails | ServiceDetails).workshopName?.trim();
+    const ws = (
+      log.details as OilChangeDetails | BatteryDetails | ServiceDetails
+    ).workshopName?.trim();
     if (ws) {
       seen.add(ws);
       if (seen.size >= limit) break;

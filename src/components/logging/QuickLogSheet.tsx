@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import { useModalBehavior } from '../../hooks/useModalBehavior';
 import type { LogCategory, LogEntry, Vehicle } from '../../types/models';
@@ -20,7 +20,8 @@ interface QuickLogSheetProps {
   prefillLog?: LogEntry | null;
   initialCategory?: LogCategory;
   onClose: () => void;
-  onSaveLog: (log: LogEntry) => Promise<void>;
+  onSaveLog: (log: LogEntry, receiptOverride?: string | null) => Promise<void>;
+  onLoadReceipt?: (log: LogEntry) => Promise<string | undefined>;
   onAddVehicleFirst: () => void;
 }
 
@@ -34,6 +35,7 @@ export function QuickLogSheet({
   initialCategory = 'refuel',
   onClose,
   onSaveLog,
+  onLoadReceipt,
   onAddVehicleFirst,
 }: QuickLogSheetProps) {
   useModalBehavior(open, onClose);
@@ -44,6 +46,45 @@ export function QuickLogSheet({
   const [vehicleIdOverride, setVehicleIdOverride] = useState<string | null>(
     prefillLog?.vehicleId ?? null
   );
+  const [loadedReceipt, setLoadedReceipt] = useState<string | undefined>(
+    editingLog?.receiptPhotoDataUrl
+  );
+  const [loadingReceipt, setLoadingReceipt] = useState(false);
+
+  useEffect(() => {
+    if (!open || !editingLog) {
+      setLoadedReceipt(undefined);
+      setLoadingReceipt(false);
+      return;
+    }
+    if (editingLog.receiptPhotoDataUrl) {
+      setLoadedReceipt(editingLog.receiptPhotoDataUrl);
+      setLoadingReceipt(false);
+      return;
+    }
+    if (!editingLog.hasReceipt || !onLoadReceipt) {
+      setLoadedReceipt(undefined);
+      setLoadingReceipt(false);
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingReceipt(true);
+    onLoadReceipt(editingLog)
+      .then((url) => {
+        if (!cancelled) setLoadedReceipt(url);
+      })
+      .catch(() => {
+        if (!cancelled) setLoadedReceipt(undefined);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingReceipt(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, editingLog, onLoadReceipt]);
 
   if (!open) return null;
 
@@ -54,8 +95,8 @@ export function QuickLogSheet({
     vehicles[0] ??
     null;
 
-  const handleSave = async (log: LogEntry) => {
-    await onSaveLog(log);
+  const handleSave = async (log: LogEntry, receiptOverride?: string | null) => {
+    await onSaveLog(log, receiptOverride);
     setVehicleIdOverride(null);
     onClose();
   };
@@ -168,6 +209,8 @@ export function QuickLogSheet({
                 logs={logs}
                 editingLog={editingLog}
                 prefillLog={prefillLog}
+                initialReceipt={loadedReceipt}
+                loadingReceipt={loadingReceipt}
                 onSave={handleSave}
                 onCancel={onClose}
               />
@@ -179,6 +222,8 @@ export function QuickLogSheet({
                 logs={logs}
                 editingLog={editingLog}
                 prefillLog={prefillLog}
+                initialReceipt={loadedReceipt}
+                loadingReceipt={loadingReceipt}
                 onSave={handleSave}
                 onCancel={onClose}
               />
@@ -190,6 +235,8 @@ export function QuickLogSheet({
                 logs={logs}
                 editingLog={editingLog}
                 prefillLog={prefillLog}
+                initialReceipt={loadedReceipt}
+                loadingReceipt={loadingReceipt}
                 onSave={handleSave}
                 onCancel={onClose}
               />
@@ -201,6 +248,8 @@ export function QuickLogSheet({
                 logs={logs}
                 editingLog={editingLog}
                 prefillLog={prefillLog}
+                initialReceipt={loadedReceipt}
+                loadingReceipt={loadingReceipt}
                 onSave={handleSave}
                 onCancel={onClose}
               />
@@ -212,6 +261,8 @@ export function QuickLogSheet({
                 logs={logs}
                 editingLog={editingLog}
                 prefillLog={prefillLog}
+                initialReceipt={loadedReceipt}
+                loadingReceipt={loadingReceipt}
                 onSave={handleSave}
                 onCancel={onClose}
               />

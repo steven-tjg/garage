@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { FullToFullPoint } from '../../utils/calculations';
+import type { FuelPricePoint, FullToFullPoint } from '../../utils/calculations';
 import {
   formatDisplayDate,
   formatIDR,
@@ -11,31 +11,85 @@ type TrendMetric = 'kmL' | 'Lkm' | 'price';
 
 interface FuelTrendChartProps {
   points: FullToFullPoint[];
+  pricePoints?: FuelPricePoint[];
   maxPoints?: number;
 }
 
-export function FuelTrendChart({ points: rawPoints, maxPoints = 18 }: FuelTrendChartProps) {
+export function FuelTrendChart({
+  points: rawPoints,
+  pricePoints: rawPricePoints,
+  maxPoints = 18,
+}: FuelTrendChartProps) {
   const [metric, setMetric] = useState<TrendMetric>('kmL');
   const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
 
-  const points = rawPoints.slice(-maxPoints);
+  const effPoints = rawPoints.slice(-maxPoints);
+  const priceSeries: FuelPricePoint[] = (
+    rawPricePoints ??
+    rawPoints.map((p) => ({
+      id: p.id,
+      date: p.date,
+      fuelType: p.fuelType,
+      pricePerLiter: p.pricePerLiter,
+      liters: p.liters,
+      totalCost: p.totalCost,
+    }))
+  ).slice(-maxPoints);
 
-  if (points.length === 0) {
+  const isPriceMode = metric === 'price';
+  const count = isPriceMode ? priceSeries.length : effPoints.length;
+
+  const metricSwitcher = (
+    <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-0.5 text-[11px] font-semibold">
+      {(
+        [
+          { id: 'kmL', label: 'km/L' },
+          { id: 'Lkm', label: 'L/km' },
+          { id: 'price', label: 'Rp/L' },
+        ] as { id: TrendMetric; label: string }[]
+      ).map((m) => (
+        <button
+          key={m.id}
+          type="button"
+          onClick={() => {
+            setMetric(m.id);
+            setSelectedIdx(null);
+          }}
+          className={`px-2 py-1 rounded-lg transition-colors ${
+            metric === m.id
+              ? 'bg-white dark:bg-slate-950 text-emerald-600 dark:text-emerald-400 shadow-xs'
+              : 'text-slate-500 dark:text-slate-400'
+          }`}
+        >
+          {m.label}
+        </button>
+      ))}
+    </div>
+  );
+
+  if (count === 0) {
     return (
-      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 text-center">
-        <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-          Fuel Consumption & Price Trend
-        </p>
-        <p className="text-xs text-slate-400 mt-3 pb-2">
-          Log at least one refuel with distance driven to view fuel trends.
+      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+            Fuel Consumption & Price Trend
+          </p>
+          {priceSeries.length > 0 && metricSwitcher}
+        </div>
+        <p className="text-xs text-slate-400 text-center py-3">
+          {isPriceMode
+            ? 'Log a refuel to view fuel price history.'
+            : 'Log at least one refuel with distance driven to view fuel efficiency trends.'}
         </p>
       </div>
     );
   }
 
-  const values = points.map((p) =>
-    metric === 'kmL' ? p.kmPerLiter : metric === 'Lkm' ? p.litersPerKm : p.pricePerLiter
-  );
+  const values = isPriceMode
+    ? priceSeries.map((p) => p.pricePerLiter)
+    : effPoints.map((p) => (metric === 'kmL' ? p.kmPerLiter : p.litersPerKm));
+  const ids = isPriceMode ? priceSeries.map((p) => p.id) : effPoints.map((p) => p.id);
+  const dates = isPriceMode ? priceSeries.map((p) => p.date) : effPoints.map((p) => p.date);
 
   const avgVal = values.reduce((s, v) => s + v, 0) / values.length;
   const minVal = Math.min(...values);
@@ -47,7 +101,7 @@ export function FuelTrendChart({ points: rawPoints, maxPoints = 18 }: FuelTrendC
 
   const width = 340;
   const height = 166;
-  const padL = metric === 'price' ? 44 : 38;
+  const padL = isPriceMode ? 44 : 38;
   const padR = 14;
   const padT = 16;
   const padB = 26;
@@ -59,14 +113,13 @@ export function FuelTrendChart({ points: rawPoints, maxPoints = 18 }: FuelTrendC
     return padT + plotH - ratio * plotH;
   };
 
-  const coords = points.map((_, i) => {
-    const x =
-      points.length === 1 ? padL + plotW / 2 : padL + (i / (points.length - 1)) * plotW;
-    return { x, y: toY(values[i]) };
+  const coords = values.map((v, i) => {
+    const x = count === 1 ? padL + plotW / 2 : padL + (i / (count - 1)) * plotW;
+    return { x, y: toY(v) };
   });
 
   const avgY = toY(avgVal);
-  const strokeColor = metric === 'price' ? '#0ea5e9' : '#10b981';
+  const strokeColor = isPriceMode ? '#0ea5e9' : '#10b981';
 
   const polyline = coords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ');
   const areaPath =
@@ -76,9 +129,9 @@ export function FuelTrendChart({ points: rawPoints, maxPoints = 18 }: FuelTrendC
           .join(' L ')} L ${coords[coords.length - 1].x},${padT + plotH} Z`
       : '';
 
-  const activeIdx =
-    selectedIdx !== null && selectedIdx < points.length ? selectedIdx : points.length - 1;
-  const activePoint = points[activeIdx];
+  const activeIdx = selectedIdx !== null && selectedIdx < count ? selectedIdx : count - 1;
+  const activeEffPoint = !isPriceMode ? effPoints[activeIdx] : null;
+  const activePricePoint = isPriceMode ? priceSeries[activeIdx] : null;
 
   const formatAxisTick = (val: number) => {
     if (metric === 'kmL') return val.toFixed(1);
@@ -97,34 +150,15 @@ export function FuelTrendChart({ points: rawPoints, maxPoints = 18 }: FuelTrendC
       <div className="flex items-center justify-between gap-2">
         <div>
           <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-            {metric === 'price' ? 'Fuel Price Trend' : 'Fuel Efficiency Trend'}
+            {isPriceMode ? 'Fuel Price Trend' : 'Fuel Efficiency Trend'}
           </h3>
           <p className="text-[11px] text-slate-500 dark:text-slate-400">
-            Last {points.length} full-tank {points.length === 1 ? 'cycle' : 'cycles'} • Tap point
+            {isPriceMode
+              ? `Last ${count} ${count === 1 ? 'refuel' : 'refuels'} (all fills) • Tap point`
+              : `Last ${count} full-tank ${count === 1 ? 'cycle' : 'cycles'} • Tap point`}
           </p>
         </div>
-        <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-0.5 text-[11px] font-semibold">
-          {(
-            [
-              { id: 'kmL', label: 'km/L' },
-              { id: 'Lkm', label: 'L/km' },
-              { id: 'price', label: 'Rp/L' },
-            ] as { id: TrendMetric; label: string }[]
-          ).map((m) => (
-            <button
-              key={m.id}
-              type="button"
-              onClick={() => setMetric(m.id)}
-              className={`px-2 py-1 rounded-lg transition-colors ${
-                metric === m.id
-                  ? 'bg-white dark:bg-slate-950 text-emerald-600 dark:text-emerald-400 shadow-xs'
-                  : 'text-slate-500 dark:text-slate-400'
-              }`}
-            >
-              {m.label}
-            </button>
-          ))}
-        </div>
+        {metricSwitcher}
       </div>
 
       <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-auto overflow-visible">
@@ -162,7 +196,7 @@ export function FuelTrendChart({ points: rawPoints, maxPoints = 18 }: FuelTrendC
         })}
 
         {/* Average reference line */}
-        {points.length > 1 && (
+        {count > 1 && (
           <g>
             <line
               x1={padL}
@@ -202,7 +236,7 @@ export function FuelTrendChart({ points: rawPoints, maxPoints = 18 }: FuelTrendC
         {coords.map((c, idx) => {
           const isActive = idx === activeIdx;
           return (
-            <g key={points[idx].id}>
+            <g key={ids[idx]}>
               <circle
                 cx={c.x}
                 cy={c.y}
@@ -216,7 +250,6 @@ export function FuelTrendChart({ points: rawPoints, maxPoints = 18 }: FuelTrendC
                 }
                 strokeWidth="2"
               />
-              {/* Larger invisible tap target */}
               <circle
                 cx={c.x}
                 cy={c.y}
@@ -225,14 +258,14 @@ export function FuelTrendChart({ points: rawPoints, maxPoints = 18 }: FuelTrendC
                 className="cursor-pointer"
                 onClick={() => setSelectedIdx(idx)}
               />
-              {(idx === 0 || idx === points.length - 1 || isActive) && (
+              {(idx === 0 || idx === count - 1 || isActive) && (
                 <text
                   x={c.x}
                   y={height - 6}
                   textAnchor="middle"
                   className="fill-slate-400 text-[9px]"
                 >
-                  {points[idx].date.slice(5, 10)}
+                  {dates[idx].slice(5, 10)}
                 </text>
               )}
             </g>
@@ -241,34 +274,49 @@ export function FuelTrendChart({ points: rawPoints, maxPoints = 18 }: FuelTrendC
       </svg>
 
       {/* Selected point details bar */}
-      <div className="rounded-xl bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs space-y-1">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-slate-500 dark:text-slate-400 truncate">
-            {formatDisplayDate(activePoint.date)} • {activePoint.fuelType}
-          </span>
-          <span className="font-bold text-emerald-600 dark:text-emerald-400 shrink-0">
-            {metric === 'price'
-              ? `${formatIDR(activePoint.pricePerLiter)}/L`
-              : `${formatKmPerLiter(activePoint.kmPerLiter)} • ${formatLitersPerKm(activePoint.litersPerKm)}`}
-          </span>
-        </div>
-        <div className="flex items-center justify-between text-[11px] text-slate-400">
-          <span>
-            {activePoint.distanceDriven.toLocaleString('id-ID')} km • {activePoint.liters} L •{' '}
-            {formatIDR(activePoint.pricePerLiter)}/L
-          </span>
-          {activePoint.aggregatedCount > 1 && (
-            <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
-              {activePoint.aggregatedCount} fills combined
+      {activePricePoint ? (
+        <div className="rounded-xl bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs space-y-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-slate-500 dark:text-slate-400 truncate">
+              {formatDisplayDate(activePricePoint.date)} • {activePricePoint.fuelType}
             </span>
-          )}
-          {activePoint.isEstimate && (
-            <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-600 dark:text-amber-400">
-              Partial estimate
+            <span className="font-bold text-sky-600 dark:text-sky-400 shrink-0">
+              {formatIDR(activePricePoint.pricePerLiter)}/L
             </span>
-          )}
+          </div>
+          <div className="text-[11px] text-slate-400">
+            {activePricePoint.liters} L • {formatIDR(activePricePoint.totalCost)} paid
+          </div>
         </div>
-      </div>
+      ) : activeEffPoint ? (
+        <div className="rounded-xl bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs space-y-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-slate-500 dark:text-slate-400 truncate">
+              {formatDisplayDate(activeEffPoint.date)} • {activeEffPoint.fuelType}
+            </span>
+            <span className="font-bold text-emerald-600 dark:text-emerald-400 shrink-0">
+              {formatKmPerLiter(activeEffPoint.kmPerLiter)} •{' '}
+              {formatLitersPerKm(activeEffPoint.litersPerKm)}
+            </span>
+          </div>
+          <div className="flex items-center justify-between text-[11px] text-slate-400">
+            <span>
+              {activeEffPoint.distanceDriven.toLocaleString('id-ID')} km • {activeEffPoint.liters}{' '}
+              L • {formatIDR(activeEffPoint.pricePerLiter)}/L
+            </span>
+            {activeEffPoint.aggregatedCount > 1 && (
+              <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
+                {activeEffPoint.aggregatedCount} fills combined
+              </span>
+            )}
+            {activeEffPoint.isEstimate && (
+              <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-600 dark:text-amber-400">
+                Partial estimate
+              </span>
+            )}
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -26,17 +26,26 @@ function GoogleIcon() {
 }
 
 export function AuthPage() {
-  const { isConfigured, signInWithGoogle, signInWithEmail, signUpWithEmail, error, clearError } =
-    useAuth();
+  const {
+    isConfigured,
+    signInWithGoogle,
+    signInWithEmail,
+    signUpWithEmail,
+    sendPasswordReset,
+    error,
+    clearError,
+  } = useAuth();
   useTheme('system');
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [mode, setMode] = useState<'login' | 'register' | 'reset'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [infoMessage, setInfoMessage] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [googleSubmitting, setGoogleSubmitting] = useState(false);
 
   const handleGoogleSignIn = async () => {
     clearError();
+    setInfoMessage(null);
     setGoogleSubmitting(true);
     try {
       await signInWithGoogle();
@@ -47,9 +56,17 @@ export function AuthPage() {
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    setInfoMessage(null);
     setSubmitting(true);
     try {
-      if (mode === 'login') {
+      if (mode === 'reset') {
+        const ok = await sendPasswordReset(email);
+        if (ok) {
+          setInfoMessage(
+            `Password reset email sent to ${email.trim()}. Check your inbox or spam folder.`
+          );
+        }
+      } else if (mode === 'login') {
         await signInWithEmail(email, password);
       } else {
         await signUpWithEmail(email, password);
@@ -74,8 +91,8 @@ export function AuthPage() {
 
         {!isConfigured && (
           <div className="rounded-xl bg-amber-500/12 border border-amber-500/30 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
-            Firebase is not configured yet. Add your <code className="font-mono">VITE_FIREBASE_*</code>{' '}
-            environment variables to sign in.
+            Firebase is not configured yet. Add your{' '}
+            <code className="font-mono">VITE_FIREBASE_*</code> environment variables to sign in.
           </div>
         )}
 
@@ -85,26 +102,37 @@ export function AuthPage() {
           </div>
         )}
 
-        <button
-          type="button"
-          onClick={handleGoogleSignIn}
-          disabled={!isConfigured || submitting || googleSubmitting}
-          className="w-full flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 py-2.5 text-sm font-bold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
-        >
-          <GoogleIcon />
-          {googleSubmitting ? 'Signing in...' : 'Continue with Google'}
-        </button>
+        {infoMessage && (
+          <div className="rounded-xl bg-emerald-500/12 border border-emerald-500/30 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300">
+            {infoMessage}
+          </div>
+        )}
 
-        <div className="relative flex items-center justify-center">
-          <span className="border-t border-slate-200 dark:border-slate-800 w-full" />
-          <span className="bg-white dark:bg-slate-900 px-2 text-[10px] uppercase tracking-wider text-slate-400 absolute">
-            or email
-          </span>
-        </div>
+        {mode !== 'reset' && (
+          <>
+            <button
+              type="button"
+              onClick={handleGoogleSignIn}
+              disabled={!isConfigured || submitting || googleSubmitting}
+              className="w-full flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 py-2.5 text-sm font-bold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
+            >
+              <GoogleIcon />
+              {googleSubmitting ? 'Signing in...' : 'Continue with Google'}
+            </button>
+
+            <div className="relative flex items-center justify-center">
+              <span className="border-t border-slate-200 dark:border-slate-800 w-full" />
+              <span className="bg-white dark:bg-slate-900 px-2 text-[10px] uppercase tracking-wider text-slate-400 absolute">
+                or email
+              </span>
+            </div>
+          </>
+        )}
 
         <form onSubmit={handleSubmit} className="space-y-3">
           <input
             type="email"
+            autoComplete="email"
             value={email}
             onChange={(e) => {
               setEmail(e.target.value);
@@ -114,38 +142,75 @@ export function AuthPage() {
             required
             className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2.5 text-sm text-slate-900 dark:text-slate-100"
           />
-          <input
-            type="password"
-            value={password}
-            onChange={(e) => {
-              setPassword(e.target.value);
-              clearError();
-            }}
-            placeholder="Password (min 6 chars)"
-            minLength={6}
-            required
-            className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2.5 text-sm text-slate-900 dark:text-slate-100"
-          />
+          {mode !== 'reset' && (
+            <input
+              type="password"
+              autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+              value={password}
+              onChange={(e) => {
+                setPassword(e.target.value);
+                clearError();
+              }}
+              placeholder="Password (min 6 chars)"
+              minLength={6}
+              required
+              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2.5 text-sm text-slate-900 dark:text-slate-100"
+            />
+          )}
           <button
             type="submit"
             disabled={!isConfigured || submitting || googleSubmitting}
             className="w-full rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 py-2.5 text-sm font-bold text-white"
           >
-            {submitting ? 'Please wait...' : mode === 'login' ? 'Sign In' : 'Create Account'}
+            {submitting
+              ? 'Please wait...'
+              : mode === 'reset'
+                ? 'Send Reset Email'
+                : mode === 'login'
+                  ? 'Sign In'
+                  : 'Create Account'}
           </button>
         </form>
 
-        <div className="text-center text-xs">
-          <button
-            type="button"
-            onClick={() => {
-              clearError();
-              setMode(mode === 'login' ? 'register' : 'login');
-            }}
-            className="font-semibold text-emerald-600 dark:text-emerald-400"
-          >
-            {mode === 'login' ? 'Create an account' : 'Already have an account?'}
-          </button>
+        <div className="flex items-center justify-between text-xs">
+          {mode === 'login' ? (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  clearError();
+                  setInfoMessage(null);
+                  setMode('register');
+                }}
+                className="font-semibold text-emerald-600 dark:text-emerald-400"
+              >
+                Create an account
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  clearError();
+                  setInfoMessage(null);
+                  setMode('reset');
+                }}
+                className="font-medium text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+              >
+                Forgot password?
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                clearError();
+                setInfoMessage(null);
+                setMode('login');
+              }}
+              className="mx-auto font-semibold text-emerald-600 dark:text-emerald-400"
+            >
+              Back to Sign In
+            </button>
+          )}
         </div>
       </div>
     </div>

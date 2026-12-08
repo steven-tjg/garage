@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { AlertTriangle, Bell } from 'lucide-react';
 import type { LogEntry, OilChangeDetails, Vehicle } from '../../types/models';
 import { getLastLogByCategory, getRecentWorkshops } from '../../utils/calculations';
@@ -9,12 +9,24 @@ import { ReceiptUploader } from '../common/ReceiptUploader';
 
 const VISCOSITY_PRESETS = ['5W-30', '10W-40', '0W-20', '10W-30', '15W-40'];
 
+export function applyViscosityPreset(current: string, viscosity: string): string {
+  const trimmed = current.trim();
+  if (!trimmed) return viscosity;
+  const gradeRegex = /\b\d{1,2}W-\d{2}\b/i;
+  if (gradeRegex.test(trimmed)) {
+    return trimmed.replace(gradeRegex, viscosity);
+  }
+  return `${trimmed} ${viscosity}`;
+}
+
 interface OilChangeFormProps {
   vehicle: Vehicle;
   logs: LogEntry[];
   editingLog?: LogEntry | null;
   prefillLog?: LogEntry | null;
-  onSave: (log: LogEntry) => Promise<void>;
+  initialReceipt?: string;
+  loadingReceipt?: boolean;
+  onSave: (log: LogEntry, receiptOverride?: string | null) => Promise<void>;
   onCancel: () => void;
 }
 
@@ -23,6 +35,8 @@ export function OilChangeForm({
   logs,
   editingLog,
   prefillLog,
+  initialReceipt,
+  loadingReceipt = false,
   onSave,
   onCancel,
 }: OilChangeFormProps) {
@@ -54,8 +68,15 @@ export function OilChangeForm({
   const [workshopName, setWorkshopName] = useState(smartSeed?.workshopName ?? '');
   const [notes, setNotes] = useState(sourceLog?.notes ?? '');
   const [receiptPhotoDataUrl, setReceiptPhotoDataUrl] = useState<string | undefined>(
-    editingLog?.receiptPhotoDataUrl
+    initialReceipt ?? editingLog?.receiptPhotoDataUrl
   );
+  const [receiptTouched, setReceiptTouched] = useState(false);
+
+  useEffect(() => {
+    if (!receiptTouched) {
+      setReceiptPhotoDataUrl(initialReceipt ?? editingLog?.receiptPhotoDataUrl);
+    }
+  }, [initialReceipt, editingLog?.receiptPhotoDataUrl, receiptTouched]);
 
   const [enableReminder, setEnableReminder] = useState<boolean>(
     editingLog ? Boolean(editingLog.reminder) : true
@@ -102,7 +123,9 @@ export function OilChangeForm({
         odometer,
         totalCost,
         notes: notes.trim() || undefined,
-        receiptPhotoDataUrl,
+        hasReceipt: receiptTouched
+          ? Boolean(receiptPhotoDataUrl)
+          : Boolean(editingLog?.hasReceipt || receiptPhotoDataUrl),
         details: {
           brandAndViscosity: brandAndViscosity.trim(),
           filterReplaced,
@@ -119,7 +142,8 @@ export function OilChangeForm({
         createdAt: editingLog?.createdAt ?? now,
         updatedAt: now,
       };
-      await onSave(entry);
+      const receiptOverride = receiptTouched ? (receiptPhotoDataUrl ?? null) : undefined;
+      await onSave(entry, receiptOverride);
     } finally {
       setSaving(false);
     }
@@ -194,7 +218,9 @@ export function OilChangeForm({
             <button
               key={vis}
               type="button"
-              onClick={() => setBrandAndViscosity(vis)}
+              onClick={() =>
+                setBrandAndViscosity((prev) => applyViscosityPreset(prev, vis))
+              }
               className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold border ${
                 brandAndViscosity.includes(vis)
                   ? 'bg-amber-500 text-white border-amber-500'
@@ -335,7 +361,14 @@ export function OilChangeForm({
         />
       </div>
 
-      <ReceiptUploader value={receiptPhotoDataUrl} onChange={setReceiptPhotoDataUrl} />
+      <ReceiptUploader
+        value={receiptPhotoDataUrl}
+        loading={loadingReceipt && !receiptTouched}
+        onChange={(val) => {
+          setReceiptTouched(true);
+          setReceiptPhotoDataUrl(val);
+        }}
+      />
 
       <div className="flex gap-2 pt-2">
         <button

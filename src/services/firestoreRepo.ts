@@ -1,7 +1,7 @@
 import {
   collection,
-  deleteDoc,
   doc,
+  getDoc,
   getDocs,
   onSnapshot,
   orderBy,
@@ -19,9 +19,11 @@ const DEFAULT_PREFS: UserPreferences = {
   theme: 'system',
   activeVehicleId: null,
   sampleDataEnabled: false,
+  dismissedReminderIds: [],
+  snoozedReminders: {},
 };
 
-type BatchOp =
+export type BatchOp =
   | { type: 'set'; ref: DocumentReference; data: Record<string, unknown>; merge?: boolean }
   | { type: 'delete'; ref: DocumentReference };
 
@@ -50,7 +52,11 @@ function stripUndefined<T extends object>(obj: T): T {
   const result: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(obj)) {
     if (v === undefined) continue;
-    if (v !== null && typeof v === 'object' && !Array.isArray(v)) {
+    if (Array.isArray(v)) {
+      result[k] = v.map((item) =>
+        item !== null && typeof item === 'object' ? stripUndefined(item as object) : item
+      );
+    } else if (v !== null && typeof v === 'object') {
       result[k] = stripUndefined(v as object);
     } else {
       result[k] = v;
@@ -59,36 +65,99 @@ function stripUndefined<T extends object>(obj: T): T {
   return result as T;
 }
 
+function splitReceiptFromLog(
+  log: LogEntry,
+  receiptOverride?: string | null
+): { cleanLog: LogEntry; receiptToWrite?: string; deleteReceipt: boolean } {
+  const { receiptPhotoDataUrl: inlinePhoto, ...rest } = log;
+
+  if (typeof receiptOverride === 'string' && receiptOverride.length > 0) {
+    return {
+      cleanLog: { ...rest, hasReceipt: true },
+      receiptToWrite: receiptOverride,
+      deleteReceipt: false,
+    };
+  }
+
+  if (receiptOverride === null) {
+    return {
+      cleanLog: { ...rest, hasReceipt: false },
+      deleteReceipt: true,
+    };
+  }
+
+  // receiptOverride === undefined: offload inline photo if present, otherwise preserve hasReceipt
+  if (inlinePhoto) {
+    return {
+      cleanLog: { ...rest, hasReceipt: true },
+      receiptToWrite: inlinePhoto,
+      deleteReceipt: false,
+    };
+  }
+
+  return {
+    cleanLog: { ...rest, hasReceipt: Boolean(rest.hasReceipt) },
+    deleteReceipt: false,
+  };
+}
+
 export function createFirestoreRepository(db: Firestore, uid: string): DataRepository {
   const vehiclesCol = collection(db, 'users', uid, 'vehicles');
   const logsCol = collection(db, 'users', uid, 'logs');
+  const receiptsCol = collection(db, 'users', uid, 'receipts');
   const prefsDoc = doc(db, 'users', uid, 'meta', 'preferences');
 
   return {
     mode: 'firebase',
 
-    subscribeVehicles(cb) {
+    subscribeVehicles(cb, onError) {
       const q = query(vehiclesCol, orderBy('createdAt', 'asc'));
-      return onSnapshot(q, (snap) => {
-        cb(snap.docs.map((d) => d.data() as Vehicle));
-      });
-    },
-
-    subscribeLogs(cb) {
-      const q = query(logsCol, orderBy('date', 'desc'));
-      return onSnapshot(q, (snap) => {
-        cb(snap.docs.map((d) => d.data() as LogEntry));
-      });
-    },
-
-    subscribePreferences(cb) {
-      return onSnapshot(prefsDoc, (snap) => {
-        if (!snap.exists()) {
-          cb(DEFAULT_PREFS);
-        } else {
-          cb({ ...DEFAULT_PREFS, ...(snap.data() as Partial<UserPreferences>) });
+      return onSnapshot(
+        q,
+        (snap) => {
+          cb(snap.docs.map((d) => d.data() as Vehicle));
+        },
+        (err) => {
+          onError?.(err);
         }
-      });
+      );
+    },
+
+    subscribeLogs(cb, onError) {
+      const q = query(logsCol, orderBy('date', 'desc'));
+      return onSnapshot(
+        q,
+        (snap) => {
+          cb(
+            snap.docs.map((d) => {
+              const data = d.data() as LogEntry;
+              return {
+                ...data,
+                hasReceipt: Boolean(data.hasReceipt || data.receiptPhotoDataUrl),
+              };
+            })
+          );
+        },
+        (err) => {
+          onError?.(err);
+        }
+      );
+    },
+
+    subscribePreferences(cb, onError) {
+      return onSnapshot(
+        prefsDoc,
+        (snap) => {
+          if (!snap.exists()) {
+            cb(DEFAULT_PREFS);
+          } else {
+            cb({ ...DEFAULT_PREFS, ...(snap.data() as Partial<UserPreferences>) });
+          }
+        },
+        (err) => {
+          onError?.(err);
+        }
+      );
     },
 
     async saveVehicle(vehicle) {
@@ -98,16 +167,66 @@ export function createFirestoreRepository(db: Firestore, uid: string): DataRepos
     async deleteVehicle(vehicleId) {
       const ops: BatchOp[] = [{ type: 'delete', ref: doc(vehiclesCol, vehicleId) }];
       const logSnap = await getDocs(query(logsCol, where('vehicleId', '==', vehicleId)));
-      logSnap.forEach((d) => ops.push({ type: 'delete', ref: d.ref }));
+      logSnap.forEach((d) => {
+        ops.push({ type: 'delete', ref: d.ref });
+        ops.push({ type: 'delete', ref: doc(receiptsCol, d.id) });
+      });
       await commitOperationsInChunks(db, ops);
     },
 
-    async saveLog(log) {
-      await setDoc(doc(logsCol, log.id), stripUndefined(log));
+    async saveLogWithVehicleOdometer(log, vehicleUpdate, receiptDataUrl) {
+      const { cleanLog, receiptToWrite, deleteReceipt } = splitReceiptFromLog(
+        log,
+        receiptDataUrl
+      );
+      const batch = writeBatch(db);
+      batch.set(doc(logsCol, cleanLog.id), stripUndefined(cleanLog));
+
+      if (receiptToWrite) {
+        batch.set(doc(receiptsCol, cleanLog.id), {
+          logId: cleanLog.id,
+          vehicleId: cleanLog.vehicleId,
+          dataUrl: receiptToWrite,
+          updatedAt: cleanLog.updatedAt,
+        });
+      } else if (deleteReceipt) {
+        batch.delete(doc(receiptsCol, cleanLog.id));
+      }
+
+      if (vehicleUpdate) {
+        batch.set(doc(vehiclesCol, vehicleUpdate.id), stripUndefined(vehicleUpdate));
+      }
+
+      await batch.commit();
     },
 
-    async deleteLog(logId) {
-      await deleteDoc(doc(logsCol, logId));
+    async deleteLogWithVehicleOdometer(logId, vehicleUpdate) {
+      const batch = writeBatch(db);
+      batch.delete(doc(logsCol, logId));
+      batch.delete(doc(receiptsCol, logId));
+      if (vehicleUpdate) {
+        batch.set(doc(vehiclesCol, vehicleUpdate.id), stripUndefined(vehicleUpdate));
+      }
+      await batch.commit();
+    },
+
+    async getReceipt(logId) {
+      const snap = await getDoc(doc(receiptsCol, logId));
+      if (!snap.exists()) return undefined;
+      const data = snap.data() as { dataUrl?: string };
+      return typeof data.dataUrl === 'string' ? data.dataUrl : undefined;
+    },
+
+    async getAllReceipts() {
+      const snap = await getDocs(receiptsCol);
+      const map: Record<string, string> = {};
+      snap.forEach((d) => {
+        const data = d.data() as { dataUrl?: string };
+        if (typeof data.dataUrl === 'string') {
+          map[d.id] = data.dataUrl;
+        }
+      });
+      return map;
     },
 
     async updatePreferences(partial) {
@@ -117,10 +236,31 @@ export function createFirestoreRepository(db: Firestore, uid: string): DataRepos
     async loadSampleData(vehicles, logs) {
       const ops: BatchOp[] = [];
       for (const v of vehicles) {
-        ops.push({ type: 'set', ref: doc(vehiclesCol, v.id), data: stripUndefined(v) as unknown as Record<string, unknown> });
+        ops.push({
+          type: 'set',
+          ref: doc(vehiclesCol, v.id),
+          data: stripUndefined(v) as unknown as Record<string, unknown>,
+        });
       }
       for (const l of logs) {
-        ops.push({ type: 'set', ref: doc(logsCol, l.id), data: stripUndefined(l) as unknown as Record<string, unknown> });
+        const { cleanLog, receiptToWrite } = splitReceiptFromLog(l);
+        ops.push({
+          type: 'set',
+          ref: doc(logsCol, cleanLog.id),
+          data: stripUndefined(cleanLog) as unknown as Record<string, unknown>,
+        });
+        if (receiptToWrite) {
+          ops.push({
+            type: 'set',
+            ref: doc(receiptsCol, cleanLog.id),
+            data: {
+              logId: cleanLog.id,
+              vehicleId: cleanLog.vehicleId,
+              dataUrl: receiptToWrite,
+              updatedAt: cleanLog.updatedAt,
+            },
+          });
+        }
       }
       ops.push({
         type: 'set',
@@ -141,7 +281,10 @@ export function createFirestoreRepository(db: Firestore, uid: string): DataRepos
         getDocs(query(logsCol, where('isSample', '==', true))),
       ]);
       vSnap.forEach((d) => ops.push({ type: 'delete', ref: d.ref }));
-      lSnap.forEach((d) => ops.push({ type: 'delete', ref: d.ref }));
+      lSnap.forEach((d) => {
+        ops.push({ type: 'delete', ref: d.ref });
+        ops.push({ type: 'delete', ref: doc(receiptsCol, d.id) });
+      });
       ops.push({
         type: 'set',
         ref: prefsDoc,
@@ -152,17 +295,48 @@ export function createFirestoreRepository(db: Firestore, uid: string): DataRepos
     },
 
     async replaceAllData(vehicles, logs, prefs) {
-      const ops: BatchOp[] = [];
-      const [vSnap, lSnap] = await Promise.all([getDocs(vehiclesCol), getDocs(logsCol)]);
-      vSnap.forEach((d) => ops.push({ type: 'delete', ref: d.ref }));
-      lSnap.forEach((d) => ops.push({ type: 'delete', ref: d.ref }));
+      // Read existing IDs first, write incoming records before deleting obsolete ones
+      // so a mid-transfer error never leaves the account wiped.
+      const [vSnap, lSnap, rSnap] = await Promise.all([
+        getDocs(vehiclesCol),
+        getDocs(logsCol),
+        getDocs(receiptsCol),
+      ]);
+
+      const incomingVehicleIds = new Set(vehicles.map((v) => v.id));
+      const incomingLogIds = new Set(logs.map((l) => l.id));
+      const incomingReceiptIds = new Set<string>();
+
+      const upsertOps: BatchOp[] = [];
       for (const v of vehicles) {
-        ops.push({ type: 'set', ref: doc(vehiclesCol, v.id), data: stripUndefined(v) as unknown as Record<string, unknown> });
+        upsertOps.push({
+          type: 'set',
+          ref: doc(vehiclesCol, v.id),
+          data: stripUndefined(v) as unknown as Record<string, unknown>,
+        });
       }
       for (const l of logs) {
-        ops.push({ type: 'set', ref: doc(logsCol, l.id), data: stripUndefined(l) as unknown as Record<string, unknown> });
+        const { cleanLog, receiptToWrite } = splitReceiptFromLog(l);
+        upsertOps.push({
+          type: 'set',
+          ref: doc(logsCol, cleanLog.id),
+          data: stripUndefined(cleanLog) as unknown as Record<string, unknown>,
+        });
+        if (receiptToWrite) {
+          incomingReceiptIds.add(cleanLog.id);
+          upsertOps.push({
+            type: 'set',
+            ref: doc(receiptsCol, cleanLog.id),
+            data: {
+              logId: cleanLog.id,
+              vehicleId: cleanLog.vehicleId,
+              dataUrl: receiptToWrite,
+              updatedAt: cleanLog.updatedAt,
+            },
+          });
+        }
       }
-      ops.push({
+      upsertOps.push({
         type: 'set',
         ref: prefsDoc,
         data: stripUndefined({
@@ -170,18 +344,61 @@ export function createFirestoreRepository(db: Firestore, uid: string): DataRepos
           ...prefs,
           activeVehicleId: vehicles[0]?.id ?? null,
         }) as unknown as Record<string, unknown>,
-        merge: true,
       });
-      await commitOperationsInChunks(db, ops);
+
+      await commitOperationsInChunks(db, upsertOps);
+
+      const deleteOps: BatchOp[] = [];
+      vSnap.forEach((d) => {
+        if (!incomingVehicleIds.has(d.id)) {
+          deleteOps.push({ type: 'delete', ref: d.ref });
+        }
+      });
+      lSnap.forEach((d) => {
+        if (!incomingLogIds.has(d.id)) {
+          deleteOps.push({ type: 'delete', ref: d.ref });
+        }
+      });
+      rSnap.forEach((d) => {
+        if (!incomingReceiptIds.has(d.id)) {
+          deleteOps.push({ type: 'delete', ref: d.ref });
+        }
+      });
+
+      if (deleteOps.length > 0) {
+        await commitOperationsInChunks(db, deleteOps);
+      }
     },
 
     async mergeData(vehicles, logs) {
+      // Full document replacement per ID (not merge:true) so removed optional fields don't linger.
       const ops: BatchOp[] = [];
       for (const v of vehicles) {
-        ops.push({ type: 'set', ref: doc(vehiclesCol, v.id), data: stripUndefined(v) as unknown as Record<string, unknown>, merge: true });
+        ops.push({
+          type: 'set',
+          ref: doc(vehiclesCol, v.id),
+          data: stripUndefined(v) as unknown as Record<string, unknown>,
+        });
       }
       for (const l of logs) {
-        ops.push({ type: 'set', ref: doc(logsCol, l.id), data: stripUndefined(l) as unknown as Record<string, unknown>, merge: true });
+        const { cleanLog, receiptToWrite } = splitReceiptFromLog(l);
+        ops.push({
+          type: 'set',
+          ref: doc(logsCol, cleanLog.id),
+          data: stripUndefined(cleanLog) as unknown as Record<string, unknown>,
+        });
+        if (receiptToWrite) {
+          ops.push({
+            type: 'set',
+            ref: doc(receiptsCol, cleanLog.id),
+            data: {
+              logId: cleanLog.id,
+              vehicleId: cleanLog.vehicleId,
+              dataUrl: receiptToWrite,
+              updatedAt: cleanLog.updatedAt,
+            },
+          });
+        }
       }
       await commitOperationsInChunks(db, ops);
     },

@@ -10,6 +10,7 @@ import {
   createUserWithEmailAndPassword,
   getRedirectResult,
   onAuthStateChanged,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
   signInWithRedirect,
@@ -21,6 +22,35 @@ import { auth, googleProvider, isFirebaseConfigured } from '../config/firebase';
 
 const LEGACY_GUEST_KEY = 'garasiku_guest_mode';
 
+export function formatAuthError(err: unknown, fallback: string): string {
+  const code = (err as Partial<AuthError> | null)?.code;
+  switch (code) {
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+      return 'Incorrect email or password. Please check your credentials and try again.';
+    case 'auth/invalid-email':
+      return 'Please enter a valid email address.';
+    case 'auth/email-already-in-use':
+      return 'An account with this email already exists. Try signing in instead.';
+    case 'auth/weak-password':
+      return 'Password is too weak. Please use at least 6 characters.';
+    case 'auth/too-many-requests':
+      return 'Too many attempts. Please wait a moment and try again.';
+    case 'auth/network-request-failed':
+      return 'Network error. Please check your internet connection.';
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return 'Google sign-in was cancelled.';
+    case 'auth/account-exists-with-different-credential':
+      return 'An account already exists with this email using a different sign-in method.';
+    case 'auth/user-disabled':
+      return 'This account has been disabled.';
+    default:
+      return err instanceof Error ? err.message : fallback;
+  }
+}
+
 interface AuthContextValue {
   user: User | null;
   loading: boolean;
@@ -30,6 +60,7 @@ interface AuthContextValue {
   signInWithGoogle: () => Promise<void>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
   signUpWithEmail: (email: string, password: string) => Promise<void>;
+  sendPasswordReset: (email: string) => Promise<boolean>;
   signOut: () => Promise<void>;
 }
 
@@ -47,7 +78,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return;
     }
     getRedirectResult(auth).catch((err) => {
-      setError(err instanceof Error ? err.message : 'Google sign-in failed.');
+      setError(formatAuthError(err, 'Google sign-in failed.'));
     });
 
     const unsub = onAuthStateChanged(auth, (nextUser) => {
@@ -76,17 +107,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         try {
           await signInWithRedirect(auth, googleProvider);
         } catch (redirectErr) {
-          setError(
-            redirectErr instanceof Error ? redirectErr.message : 'Google redirect sign-in failed.'
-          );
+          setError(formatAuthError(redirectErr, 'Google redirect sign-in failed.'));
         }
         return;
       }
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        setError('Google sign-in was cancelled.');
-        return;
-      }
-      setError(err instanceof Error ? err.message : 'Google sign-in failed.');
+      setError(formatAuthError(err, 'Google sign-in failed.'));
     }
   }, []);
 
@@ -99,7 +124,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       await signInWithEmailAndPassword(auth, email.trim(), password);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Email sign-in failed.');
+      setError(formatAuthError(err, 'Email sign-in failed.'));
     }
   }, []);
 
@@ -112,7 +137,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       await createUserWithEmailAndPassword(auth, email.trim(), password);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Registration failed.');
+      setError(formatAuthError(err, 'Registration failed.'));
+    }
+  }, []);
+
+  const sendPasswordReset = useCallback(async (email: string): Promise<boolean> => {
+    if (!auth) {
+      setError('Firebase is not configured yet.');
+      return false;
+    }
+    const trimmed = email.trim();
+    if (!trimmed) {
+      setError('Please enter your email address first.');
+      return false;
+    }
+    setError(null);
+    try {
+      await sendPasswordResetEmail(auth, trimmed);
+      return true;
+    } catch (err) {
+      setError(formatAuthError(err, 'Could not send password reset email.'));
+      return false;
     }
   }, []);
 
@@ -134,6 +179,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         signInWithGoogle,
         signInWithEmail,
         signUpWithEmail,
+        sendPasswordReset,
         signOut,
       }}
     >

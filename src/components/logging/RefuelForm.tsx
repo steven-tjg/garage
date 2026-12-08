@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { AlertTriangle, Fuel } from 'lucide-react';
 import type { LogEntry, RefuelDetails, Vehicle } from '../../types/models';
 import {
@@ -33,7 +33,9 @@ interface RefuelFormProps {
   logs: LogEntry[];
   editingLog?: LogEntry | null;
   prefillLog?: LogEntry | null;
-  onSave: (log: LogEntry) => Promise<void>;
+  initialReceipt?: string;
+  loadingReceipt?: boolean;
+  onSave: (log: LogEntry, receiptOverride?: string | null) => Promise<void>;
   onCancel: () => void;
 }
 
@@ -42,6 +44,8 @@ export function RefuelForm({
   logs,
   editingLog,
   prefillLog,
+  initialReceipt,
+  loadingReceipt = false,
   onSave,
   onCancel,
 }: RefuelFormProps) {
@@ -83,8 +87,15 @@ export function RefuelForm({
   const [isFullTank, setIsFullTank] = useState<boolean>(existing?.isFullTank ?? true);
   const [notes, setNotes] = useState<string>(sourceLog?.notes ?? '');
   const [receiptPhotoDataUrl, setReceiptPhotoDataUrl] = useState<string | undefined>(
-    editingLog?.receiptPhotoDataUrl
+    initialReceipt ?? editingLog?.receiptPhotoDataUrl
   );
+  const [receiptTouched, setReceiptTouched] = useState(false);
+
+  useEffect(() => {
+    if (!receiptTouched) {
+      setReceiptPhotoDataUrl(initialReceipt ?? editingLog?.receiptPhotoDataUrl);
+    }
+  }, [initialReceipt, editingLog?.receiptPhotoDataUrl, receiptTouched]);
   const [confirmOdometerOverride, setConfirmOdometerOverride] = useState<boolean>(false);
   const [saving, setSaving] = useState(false);
 
@@ -235,13 +246,16 @@ export function RefuelForm({
         odometer: currentOdometer,
         totalCost: totalPaid,
         notes: notes.trim() || undefined,
-        receiptPhotoDataUrl,
+        hasReceipt: receiptTouched
+          ? Boolean(receiptPhotoDataUrl)
+          : Boolean(editingLog?.hasReceipt || receiptPhotoDataUrl),
         details,
         isSample: editingLog?.isSample ?? false,
         createdAt: editingLog?.createdAt ?? now,
         updatedAt: now,
       };
-      await onSave(entry);
+      const receiptOverride = receiptTouched ? (receiptPhotoDataUrl ?? null) : undefined;
+      await onSave(entry, receiptOverride);
     } finally {
       setSaving(false);
     }
@@ -592,7 +606,14 @@ export function RefuelForm({
         )}
       </div>
 
-      <ReceiptUploader value={receiptPhotoDataUrl} onChange={setReceiptPhotoDataUrl} />
+      <ReceiptUploader
+        value={receiptPhotoDataUrl}
+        loading={loadingReceipt && !receiptTouched}
+        onChange={(val) => {
+          setReceiptTouched(true);
+          setReceiptPhotoDataUrl(val);
+        }}
+      />
 
       <div className="flex gap-2 pt-2">
         <button

@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { AlertTriangle, Bell } from 'lucide-react';
 import type {
   BatteryChemistry,
@@ -25,7 +25,9 @@ interface BatteryFormProps {
   logs: LogEntry[];
   editingLog?: LogEntry | null;
   prefillLog?: LogEntry | null;
-  onSave: (log: LogEntry) => Promise<void>;
+  initialReceipt?: string;
+  loadingReceipt?: boolean;
+  onSave: (log: LogEntry, receiptOverride?: string | null) => Promise<void>;
   onCancel: () => void;
 }
 
@@ -34,6 +36,8 @@ export function BatteryForm({
   logs,
   editingLog,
   prefillLog,
+  initialReceipt,
+  loadingReceipt = false,
   onSave,
   onCancel,
 }: BatteryFormProps) {
@@ -58,8 +62,15 @@ export function BatteryForm({
   const [workshopName, setWorkshopName] = useState(existing?.workshopName ?? '');
   const [notes, setNotes] = useState(sourceLog?.notes ?? '');
   const [receiptPhotoDataUrl, setReceiptPhotoDataUrl] = useState<string | undefined>(
-    editingLog?.receiptPhotoDataUrl
+    initialReceipt ?? editingLog?.receiptPhotoDataUrl
   );
+  const [receiptTouched, setReceiptTouched] = useState(false);
+
+  useEffect(() => {
+    if (!receiptTouched) {
+      setReceiptPhotoDataUrl(initialReceipt ?? editingLog?.receiptPhotoDataUrl);
+    }
+  }, [initialReceipt, editingLog?.receiptPhotoDataUrl, receiptTouched]);
 
   const [enableReminder, setEnableReminder] = useState<boolean>(
     editingLog ? Boolean(editingLog.reminder) : true
@@ -100,7 +111,9 @@ export function BatteryForm({
         odometer,
         totalCost,
         notes: notes.trim() || undefined,
-        receiptPhotoDataUrl,
+        hasReceipt: receiptTouched
+          ? Boolean(receiptPhotoDataUrl)
+          : Boolean(editingLog?.hasReceipt || receiptPhotoDataUrl),
         details: {
           brandAndSpec: brandAndSpec.trim(),
           batteryType,
@@ -119,7 +132,8 @@ export function BatteryForm({
         createdAt: editingLog?.createdAt ?? now,
         updatedAt: now,
       };
-      await onSave(entry);
+      const receiptOverride = receiptTouched ? (receiptPhotoDataUrl ?? null) : undefined;
+      await onSave(entry, receiptOverride);
     } finally {
       setSaving(false);
     }
@@ -341,7 +355,14 @@ export function BatteryForm({
         />
       </div>
 
-      <ReceiptUploader value={receiptPhotoDataUrl} onChange={setReceiptPhotoDataUrl} />
+      <ReceiptUploader
+        value={receiptPhotoDataUrl}
+        loading={loadingReceipt && !receiptTouched}
+        onChange={(val) => {
+          setReceiptTouched(true);
+          setReceiptPhotoDataUrl(val);
+        }}
+      />
 
       <div className="flex gap-2 pt-2">
         <button
