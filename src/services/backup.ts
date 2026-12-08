@@ -1,3 +1,4 @@
+import { APP_VERSION } from '../config/version';
 import type { BackupPayload, LogCategory, LogEntry, UserPreferences, Vehicle } from '../types/models';
 
 const VALID_CATEGORIES = new Set<LogCategory>(['refuel', 'oil', 'tire', 'battery', 'service']);
@@ -11,6 +12,7 @@ export function createBackupPayload(
   return {
     schemaVersion: 1,
     app: 'Garage',
+    appVersion: APP_VERSION,
     exportedAt: new Date().toISOString(),
     vehicles,
     logs,

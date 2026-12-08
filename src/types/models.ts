@@ -157,6 +157,7 @@ export interface ComputedReminder {
 export interface BackupPayload {
   schemaVersion: 1;
   app: 'Garage' | 'GarasiKu';
+  appVersion?: string;
   exportedAt: string;
   vehicles: Vehicle[];
   logs: LogEntry[];

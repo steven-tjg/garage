@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react';
+import { APP_VERSION } from '../config/version';
 import { useAuth } from '../hooks/useAuth';
 import { useTheme } from '../hooks/useTheme';
 
@@ -212,6 +213,10 @@ export function AuthPage() {
             </button>
           )}
         </div>
+
+        <p className="text-center text-[11px] font-mono text-slate-400 dark:text-slate-500">
+          Garage v{APP_VERSION}
+        </p>
       </div>
     </div>
   );

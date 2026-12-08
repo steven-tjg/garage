@@ -13,6 +13,7 @@ import {
   Sun,
   Upload,
 } from 'lucide-react';
+import { APP_VERSION } from '../config/version';
 import { useAuth } from '../hooks/useAuth';
 import { usePwaInstall } from '../hooks/usePwaInstall';
 import { useToast } from '../hooks/useToast';
@@ -400,6 +401,16 @@ export function SettingsPage({
           )}
         </div>
       )}
+
+      {/* App Version */}
+      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3 flex items-center justify-between">
+        <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+          App Version
+        </span>
+        <span className="rounded-full bg-slate-100 dark:bg-slate-800 px-2.5 py-0.5 text-[11px] font-mono font-semibold text-slate-700 dark:text-slate-200">
+          v{APP_VERSION}
+        </span>
+      </div>
     </div>
   );
 }
